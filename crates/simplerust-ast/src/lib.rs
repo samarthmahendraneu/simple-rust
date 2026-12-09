@@ -143,6 +143,10 @@ pub enum TypeKind {
     },
     Tuple(Vec<Type>),
     Slice(Box<Type>),
+    Array {
+        elem: Box<Type>,
+        len: Box<Expr>,
+    },
     Unit,
 }
 
@@ -273,12 +277,20 @@ pub enum ExprKind {
         base: Box<Expr>,
         field: String,
     },
+    TupleIndex {
+        base: Box<Expr>,
+        index: String,
+    },
     Index {
         base: Box<Expr>,
         index: Box<Expr>,
     },
     Tuple(Vec<Expr>),
     Array(Vec<Expr>),
+    ArrayRepeat {
+        value: Box<Expr>,
+        len: Box<Expr>,
+    },
     StructInit {
         path: Vec<String>,
         fields: Vec<(String, Expr)>,

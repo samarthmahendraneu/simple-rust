@@ -1053,6 +1053,17 @@ impl<'a> Parser<'a> {
 
         if self.eat(&TokenKind::LBracket) {
             let inner = self.parse_type()?;
+            if self.eat(&TokenKind::Semicolon) {
+                let len = self.parse_expr()?;
+                let close = self.expect(&TokenKind::RBracket, "expected ']' after array type")?;
+                return Some(Type {
+                    kind: TypeKind::Array {
+                        elem: Box::new(inner),
+                        len: Box::new(len),
+                    },
+                    span: start.merge(close.span),
+                });
+            }
             let close = self.expect(&TokenKind::RBracket, "expected ']' after slice type")?;
             return Some(Type {
                 kind: TypeKind::Slice(Box::new(inner)),
@@ -1439,16 +1450,70 @@ impl<'a> Parser<'a> {
                     };
                 }
             } else if self.eat(&TokenKind::Dot) {
-                let (field, f_span) =
-                    self.expect_ident("expected field or method name after '.'")?;
-                let span = expr.span.merge(f_span);
-                expr = Expr {
-                    kind: ExprKind::FieldAccess {
-                        base: Box::new(expr),
-                        field,
-                    },
-                    span,
-                };
+                match self.peek_kind().clone() {
+                    TokenKind::IntLit(idx) if idx.bytes().all(|b| b.is_ascii_digit()) => {
+                        let tok = self.advance();
+                        let span = expr.span.merge(tok.span);
+                        expr = Expr {
+                            kind: ExprKind::TupleIndex {
+                                base: Box::new(expr),
+                                index: idx,
+                            },
+                            span,
+                        };
+                    }
+                    TokenKind::FloatLit(raw) => {
+                        if let Some((first, second)) = raw.split_once('.') {
+                            if !first.is_empty()
+                                && !second.is_empty()
+                                && first.bytes().all(|b| b.is_ascii_digit())
+                                && second.bytes().all(|b| b.is_ascii_digit())
+                            {
+                                let tok = self.advance();
+                                let span = expr.span.merge(tok.span);
+                                let inner = Expr {
+                                    kind: ExprKind::TupleIndex {
+                                        base: Box::new(expr),
+                                        index: first.to_string(),
+                                    },
+                                    span,
+                                };
+                                expr = Expr {
+                                    kind: ExprKind::TupleIndex {
+                                        base: Box::new(inner),
+                                        index: second.to_string(),
+                                    },
+                                    span,
+                                };
+                                continue;
+                            }
+                        }
+                        let (field, f_span) = self.expect_ident(
+                            "expected field, tuple index, or method name after '.'",
+                        )?;
+                        let span = expr.span.merge(f_span);
+                        expr = Expr {
+                            kind: ExprKind::FieldAccess {
+                                base: Box::new(expr),
+                                field,
+                            },
+                            span,
+                        };
+                    }
+                    _ => {
+                        let (field, f_span) = self.expect_ident(
+                            "expected field, tuple index, or method name after '.'",
+                        )?;
+                        let span = expr.span.merge(f_span);
+                        expr = Expr {
+                            kind: ExprKind::FieldAccess {
+                                base: Box::new(expr),
+                                field,
+                            },
+                            span,
+                        };
+                    }
+                }
             } else if self.eat(&TokenKind::Question) {
                 let q_span = self.tokens[self.pos - 1].span;
                 let span = expr.span.merge(q_span);
@@ -1580,11 +1645,32 @@ impl<'a> Parser<'a> {
             }
             TokenKind::LBracket => {
                 self.advance();
-                let mut items = Vec::new();
-                while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
-                    items.push(self.parse_expr()?);
-                    if !self.eat(&TokenKind::Comma) {
-                        break;
+                if self.eat(&TokenKind::RBracket) {
+                    return Some(Expr {
+                        kind: ExprKind::Array(Vec::new()),
+                        span: tok.span.merge(self.tokens[self.pos - 1].span),
+                    });
+                }
+                let first = self.parse_expr()?;
+                if self.eat(&TokenKind::Semicolon) {
+                    let len = self.parse_expr()?;
+                    let close =
+                        self.expect(&TokenKind::RBracket, "expected ']' after repeat array")?;
+                    return Some(Expr {
+                        kind: ExprKind::ArrayRepeat {
+                            value: Box::new(first),
+                            len: Box::new(len),
+                        },
+                        span: tok.span.merge(close.span),
+                    });
+                }
+                let mut items = vec![first];
+                if self.eat(&TokenKind::Comma) {
+                    while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                        items.push(self.parse_expr()?);
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
                     }
                 }
                 let close =

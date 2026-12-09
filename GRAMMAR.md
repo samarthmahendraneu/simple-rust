@@ -57,8 +57,8 @@ MatchArm        ::= "case" Pattern ("if" Expr)? ":" Block ;
 AssignOrExprStmt::= Expr ( ("=" | "+=" | "-=" | "*=" | "/=") Expr )? NEWLINE ;
 
 Type            ::= "borrow" ("lifetime" IDENT)? "mutable"? Type
-                  | "(" (Type ("," Type)+ ","?)? ")"
-                  | "[" Type "]"
+                  | "(" (Type ("," Type)* ","?)? ")"
+                  | "[" Type (";" Expr)? "]"
                   | Path ("[" TypeList "]")? ;
 TypeList        ::= Type ("," Type)* ","? ;
 Path            ::= IDENT ( ("." | "::") IDENT )* ;
@@ -80,14 +80,14 @@ RangeExpr       ::= AddExpr ( (".." | "..=") AddExpr )* ;
 AddExpr         ::= MulExpr ( ("+" | "-") MulExpr )* ;
 MulExpr         ::= UnaryExpr ( ("*" | "/" | "%") UnaryExpr )* ;
 UnaryExpr       ::= ("-" | "not" | "*" | "borrow" "mutable"? | "try") UnaryExpr | PostfixExpr ;
-PostfixExpr     ::= PrimaryExpr ( CallSuffix | GenericCallSuffix | "." IDENT | "[" Expr "]" | "?" )* ;
+PostfixExpr     ::= PrimaryExpr ( CallSuffix | GenericCallSuffix | "." (IDENT | INT) | "[" Expr "]" | "?" )* ;
 CallSuffix      ::= "(" ArgList? ")" ;
 GenericCallSuffix ::= "[" TypeList "]" "(" ArgList? ")" ;
 ArgList         ::= Expr ("," Expr)* ","? ;
 
 PrimaryExpr     ::= INT | FLOAT | STRING | CHAR | "true" | "false"
                   | "(" (Expr ("," Expr)* ","?)? ")"
-                  | "[" ArgList? "]"
+                  | "[" (Expr ";" Expr | ArgList?) "]"
                   | StructLit
                   | ColonPath ;
 ColonPath       ::= IDENT ("::" IDENT)* ;

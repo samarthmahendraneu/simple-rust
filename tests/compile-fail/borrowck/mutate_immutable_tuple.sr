@@ -1,0 +1,3 @@
+public function main():
+    let pair = (1, 2)
+    pair.0 = 42

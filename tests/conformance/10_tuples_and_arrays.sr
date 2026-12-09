@@ -1,0 +1,10 @@
+function sum_four(arr: [Int32; 4]) -> Int32:
+    return arr[0] + arr[1] + arr[2] + arr[3]
+
+public function main():
+    let fixed: [Int32; 4] = [10, 20, 30, 40]
+    let zeros: [Int32; 3] = [5; 3]
+    let pair = (100, (7, 8))
+    let mutable mut_pair = (1, 2)
+    mut_pair.0 = 9
+    print("{} {} {} {} {}", sum_four(fixed), zeros[2], pair.0, pair.1.1, mut_pair.0)

@@ -233,7 +233,7 @@ impl Generator {
                     if bounds.is_empty() {
                         name.clone()
                     } else {
-                        let b: Vec<String> = bounds.iter().map(format_type).collect();
+                        let b: Vec<String> = bounds.iter().map(|t| self.format_type(t)).collect();
                         format!("{name}: {}", b.join(" + "))
                     }
                 }
@@ -271,13 +271,13 @@ impl Generator {
                 } => {
                     self.bind_local(name);
                     let m = if *is_mutable { "mut " } else { "" };
-                    format!("{m}{name}: {}", format_type(ty))
+                    format!("{m}{name}: {}", self.format_type(ty))
                 }
             })
             .collect();
 
         let ret = match &func.return_type {
-            Some(ty) => format!(" -> {}", format_type(ty)),
+            Some(ty) => format!(" -> {}", self.format_type(ty)),
             None => String::new(),
         };
 
@@ -303,7 +303,7 @@ impl Generator {
             self.emit_doc_comments(&field.doc_comments, field.span);
             let fvis = if field.is_public { "pub " } else { "" };
             self.push_line(
-                &format!("{fvis}{}: {},", field.name, format_type(&field.ty)),
+                &format!("{fvis}{}: {},", field.name, self.format_type(&field.ty)),
                 field.span,
             );
         }
@@ -323,7 +323,7 @@ impl Generator {
                     self.push_line(&format!("{},", var.name), var.span);
                 }
                 EnumVariantKind::Tuple(types) => {
-                    let ts: Vec<String> = types.iter().map(format_type).collect();
+                    let ts: Vec<String> = types.iter().map(|t| self.format_type(t)).collect();
                     self.push_line(&format!("{}({}),", var.name, ts.join(", ")), var.span);
                 }
                 EnumVariantKind::Struct(fields) => {
@@ -332,7 +332,7 @@ impl Generator {
                     for field in fields {
                         self.emit_doc_comments(&field.doc_comments, field.span);
                         self.push_line(
-                            &format!("{}: {},", field.name, format_type(&field.ty)),
+                            &format!("{}: {},", field.name, self.format_type(&field.ty)),
                             field.span,
                         );
                     }
@@ -347,9 +347,9 @@ impl Generator {
 
     fn emit_impl(&mut self, im: &ImplDecl) {
         let gen = self.emit_generics(&im.generics);
-        let target = format_type(&im.target);
+        let target = self.format_type(&im.target);
         let header = match &im.trait_ty {
-            Some(tr) => format!("impl{gen} {} for {target} {{", format_type(tr)),
+            Some(tr) => format!("impl{gen} {} for {target} {{", self.format_type(tr)),
             None => format!("impl{gen} {target} {{"),
         };
         self.push_line(&header, im.span);
@@ -375,7 +375,7 @@ impl Generator {
                 let mut_kw = if *is_mutable { "mut " } else { "" };
                 let pat_str = self.format_pattern(pattern);
                 let ty_str = match ty {
-                    Some(t) => format!(": {}", format_type(t)),
+                    Some(t) => format!(": {}", self.format_type(t)),
                     None => String::new(),
                 };
                 let val_str = self.format_expr(value);
@@ -628,7 +628,8 @@ impl Generator {
                 if type_args.is_empty() {
                     format!("{callee_str}({})", arg_strs.join(", "))
                 } else {
-                    let t_strs: Vec<String> = type_args.iter().map(format_type).collect();
+                    let t_strs: Vec<String> =
+                        type_args.iter().map(|t| self.format_type(t)).collect();
                     if args.is_empty() {
                         format!("{callee_str}::<{}>::new()", t_strs.join(", "))
                     } else {
@@ -648,6 +649,9 @@ impl Generator {
                     format!("{base_str}.{field}")
                 }
             }
+            ExprKind::TupleIndex { base, index } => {
+                format!("{}.{index}", self.format_expr(base))
+            }
             ExprKind::Index { base, index } => {
                 format!("{}[{}]", self.format_expr(base), self.format_expr(index))
             }
@@ -662,6 +666,9 @@ impl Generator {
             ExprKind::Array(items) => {
                 let parts: Vec<String> = items.iter().map(|i| self.format_expr(i)).collect();
                 format!("[{}]", parts.join(", "))
+            }
+            ExprKind::ArrayRepeat { value, len } => {
+                format!("[{}; {}]", self.format_expr(value), self.format_expr(len))
             }
             ExprKind::StructInit { path, fields } => {
                 let p = path.join("::");
@@ -702,43 +709,46 @@ impl Generator {
             formatted_args.join(", ")
         )
     }
-}
 
-fn format_type(ty: &Type) -> String {
-    match &ty.kind {
-        TypeKind::Unit => "()".to_string(),
-        TypeKind::Slice(inner) => format!("[{}]", format_type(inner)),
-        TypeKind::Tuple(items) => {
-            if items.len() == 1 {
-                format!("({},)", format_type(&items[0]))
-            } else {
-                let parts: Vec<String> = items.iter().map(format_type).collect();
-                format!("({})", parts.join(", "))
+    fn format_type(&self, ty: &Type) -> String {
+        match &ty.kind {
+            TypeKind::Unit => "()".to_string(),
+            TypeKind::Slice(inner) => format!("[{}]", self.format_type(inner)),
+            TypeKind::Array { elem, len } => {
+                format!("[{}; {}]", self.format_type(elem), self.format_expr(len))
             }
-        }
-        TypeKind::Borrow {
-            lifetime,
-            is_mutable,
-            inner,
-        } => {
-            let lt = match lifetime {
-                Some(l) => format!("'{l} "),
-                None => String::new(),
-            };
-            let mut_kw = if *is_mutable { "mut " } else { "" };
-            format!("&{lt}{mut_kw}{}", format_type(inner))
-        }
-        TypeKind::Named { path, args } => {
-            let mapped_path = if path.len() == 1 {
-                map_type_name(&path[0]).to_string()
-            } else {
-                path.join("::")
-            };
-            if args.is_empty() {
-                mapped_path
-            } else {
-                let a: Vec<String> = args.iter().map(format_type).collect();
-                format!("{mapped_path}<{}>", a.join(", "))
+            TypeKind::Tuple(items) => {
+                if items.len() == 1 {
+                    format!("({},)", self.format_type(&items[0]))
+                } else {
+                    let parts: Vec<String> = items.iter().map(|t| self.format_type(t)).collect();
+                    format!("({})", parts.join(", "))
+                }
+            }
+            TypeKind::Borrow {
+                lifetime,
+                is_mutable,
+                inner,
+            } => {
+                let lt = match lifetime {
+                    Some(l) => format!("'{l} "),
+                    None => String::new(),
+                };
+                let mut_kw = if *is_mutable { "mut " } else { "" };
+                format!("&{lt}{mut_kw}{}", self.format_type(inner))
+            }
+            TypeKind::Named { path, args } => {
+                let mapped_path = if path.len() == 1 {
+                    map_type_name(&path[0]).to_string()
+                } else {
+                    path.join("::")
+                };
+                if args.is_empty() {
+                    mapped_path
+                } else {
+                    let a: Vec<String> = args.iter().map(|t| self.format_type(t)).collect();
+                    format!("{mapped_path}<{}>", a.join(", "))
+                }
             }
         }
     }

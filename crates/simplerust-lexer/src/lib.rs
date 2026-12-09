@@ -62,6 +62,7 @@ pub enum TokenKind {
     LBrace,
     RBrace,
     Colon,
+    Semicolon,
     Comma,
     Dot,
     DoubleColon,
@@ -206,8 +207,8 @@ impl<'a> Lexer<'a> {
                 b'_' | b'a'..=b'z' | b'A'..=b'Z' => {
                     self.lex_ident_or_keyword();
                 }
-                b'(' | b'[' | b'{' | b')' | b']' | b'}' | b':' | b',' | b'.' | b'?' | b'+'
-                | b'-' | b'*' | b'/' | b'%' | b'=' | b'!' | b'<' | b'>' => {
+                b'(' | b'[' | b'{' | b')' | b']' | b'}' | b':' | b';' | b',' | b'.' | b'?'
+                | b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'!' | b'<' | b'>' => {
                     self.lex_punctuation();
                 }
                 _ => {
@@ -660,6 +661,7 @@ impl<'a> Lexer<'a> {
             (b'.', _, _) => (TokenKind::Dot, 1),
             (b':', Some(b':'), _) => (TokenKind::DoubleColon, 2),
             (b':', _, _) => (TokenKind::Colon, 1),
+            (b';', _, _) => (TokenKind::Semicolon, 1),
             (b'-', Some(b'>'), _) => (TokenKind::Arrow, 2),
             (b'-', Some(b'='), _) => (TokenKind::MinusEq, 2),
             (b'-', _, _) => (TokenKind::Minus, 1),

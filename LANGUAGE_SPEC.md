@@ -51,6 +51,8 @@ SimpleRust provides descriptive aliases for Rust primitive and standard collecti
 | `Bool`, `Char` | `bool`, `char` |
 | `Vector[T]` | `Vec<T>` |
 | `Type[A, B]` | `Type<A, B>` |
+| `[T; N]` | `[T; N]` |
+| `[T]` | `[T]` |
 | `()` | `()` |
 
 ## 3. Exact Lowering Rules
@@ -58,7 +60,8 @@ SimpleRust provides descriptive aliases for Rust primitive and standard collecti
 ### 3.1 Zero-Silent-Allocation & Zero-Silent-Clone Guarantee
 
 - String literals `"hello"` ALWAYS lower to `"hello"` (`&'static str`), never `String::from(...)`.
-- Array literals `[1, 2, 3]` ALWAYS lower to `[1, 2, 3]` (fixed-size stack array `[T; N]`), never `vec![...]`.
+- Array literals `[1, 2, 3]` and repeat literals `[0; 4]` ALWAYS lower to fixed-size stack arrays (`[1, 2, 3]` / `[0; 4]`), never `vec![...]`.
+- Tuple indexing `pair.0` (including nested `pair.1.0`) lowers directly to Rust tuple field access (`pair.0`, `pair.1.0`).
 - Values are NEVER cloned automatically; ownership moves and borrow-checker errors surface directly from `rustc`.
 
 ### 3.2 Generic Constructor Sugar
