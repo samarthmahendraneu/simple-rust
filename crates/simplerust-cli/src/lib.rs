@@ -565,7 +565,7 @@ public function main():
 ";
     let manifest =
         format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n");
-    let gitignore = "/target\n*.out\n";
+    let gitignore = "/target\n/.simplerust\n*.out\n";
 
     fs::write(src_dir.join("main.sr"), main_sr)
         .map_err(|e| format!("failed to write src/main.sr: {e}"))?;

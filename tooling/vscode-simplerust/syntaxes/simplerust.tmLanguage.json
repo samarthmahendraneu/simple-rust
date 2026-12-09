@@ -27,6 +27,24 @@
       ]
     },
     {
+      "name": "string.quoted.single.simplerust",
+      "match": "'(?:\\\\(?:[nrt0'\"\\\\]|x[0-9a-fA-F]{2}|u\\{[0-9a-fA-F]{1,6}\\})|[^'\\\\\\n])'"
+    },
+    {
+      "match": "\\b(function)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.simplerust" },
+        "2": { "name": "entity.name.function.simplerust" }
+      }
+    },
+    {
+      "match": "\\b(struct|enum|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+      "captures": {
+        "1": { "name": "keyword.declaration.simplerust" },
+        "2": { "name": "entity.name.type.simplerust" }
+      }
+    },
+    {
       "name": "keyword.control.simplerust",
       "match": "\\b(if|elif|else|while|for|in|loop|break|continue|match|case|return|try|await|pass|unsafe)\\b"
     },

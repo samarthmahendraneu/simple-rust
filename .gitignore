@@ -1,4 +1,5 @@
 /target
+/.simplerust
 *.out
 *.exe
 .DS_Store

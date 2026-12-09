@@ -62,7 +62,7 @@ All 8 workspace crates enforce `#![forbid(unsafe_code)]` and depend exclusively 
 - [`simplerust-format`](crates/simplerust-format) — Canonical 4-space formatter with parse verification
 - [`simplerust-cli`](crates/simplerust-cli) — CLI driver, `rustc` error remapping, Cargo bridge, benchmark runner, and stdio LSP
 
-VS Code syntax & indentation support lives in [`tooling/vscode-simplerust/`](tooling/vscode-simplerust/).
+Editor support lives in [`tooling/vscode-simplerust/`](tooling/vscode-simplerust/) (VS Code) and [`tooling/jetbrains-simplerust/`](tooling/jetbrains-simplerust/) (JetBrains RustRover, CLion, IntelliJ IDEA, PyCharm).
 
 ---
 

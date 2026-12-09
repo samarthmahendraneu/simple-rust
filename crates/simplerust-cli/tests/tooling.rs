@@ -60,10 +60,62 @@ fn lsp_handles_initialize_diagnostics_formatting_and_shutdown() {
 
     assert_eq!(frames.len(), 5);
     assert!(frames[0].contains("documentFormattingProvider"));
+    assert!(frames[0].contains("\"openClose\":true"));
     assert!(frames[1].contains("publishDiagnostics") && frames[1].contains("E0101"));
     assert!(frames[2].contains("publishDiagnostics") && frames[2].contains("\"diagnostics\":[]"));
     assert!(frames[3].contains("\"id\":2") && frames[3].contains("    print"));
     assert!(frames[4].contains("\"id\":3"));
+}
+
+#[test]
+fn lsp_supports_jetbrains_content_changes_did_save_did_close_and_pretty_json() {
+    let mut input = Vec::new();
+    let init = "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": \"init-1\",\n  \"method\": \"initialize\",\n  \"params\": {}\n}";
+    let initialized = r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#;
+    let config_change =
+        r#"{"jsonrpc":"2.0","method":"workspace/didChangeConfiguration","params":{"settings":{}}}"#;
+    // Open valid file.
+    let did_open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///jb.sr","languageId":"simplerust","version":1,"text":"function main():\n    print(\"hello\")\n"}}}"#;
+    // didChange with nested `"method":` / `"id":` inside SimpleRust string literals in `contentChanges`.
+    let did_change = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///jb.sr","version":2},"contentChanges":[{"text":"function main()\n    print(\"{\\\"id\\\":99,\\\"method\\\":\\\"fake\\\"}\")\n"}]}}"#;
+    let cancel = r#"{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":99}}"#;
+    let did_save = r#"{"jsonrpc":"2.0","method":"textDocument/didSave","params":{"textDocument":{"uri":"file:///jb.sr"}}}"#;
+    let did_close = r#"{"jsonrpc":"2.0","method":"textDocument/didClose","params":{"textDocument":{"uri":"file:///jb.sr"}}}"#;
+    let shutdown = r#"{"jsonrpc":"2.0","id":4,"method":"shutdown"}"#;
+    let exit = r#"{"jsonrpc":"2.0","method":"exit"}"#;
+
+    for msg in [
+        init,
+        initialized,
+        config_change,
+        did_open,
+        did_change,
+        cancel,
+        did_save,
+        did_close,
+        shutdown,
+        exit,
+    ] {
+        write_lsp_frame(&mut input, msg).expect("write frame");
+    }
+
+    let mut reader = BufReader::new(Cursor::new(input));
+    let mut output = Vec::new();
+    handle_lsp_io(&mut reader, &mut output).expect("handle_lsp_io");
+
+    let mut out_reader = BufReader::new(Cursor::new(output));
+    let mut frames = Vec::new();
+    while let Some(frame) = read_lsp_frame(&mut out_reader).expect("read frame") {
+        frames.push(frame);
+    }
+
+    assert_eq!(frames.len(), 6);
+    assert!(frames[0].contains("\"id\":\"init-1\"") && frames[0].contains("\"save\":true"));
+    assert!(frames[1].contains("publishDiagnostics") && frames[1].contains("\"diagnostics\":[]"));
+    assert!(frames[2].contains("publishDiagnostics") && frames[2].contains("E0101"));
+    assert!(frames[3].contains("publishDiagnostics") && frames[3].contains("E0101"));
+    assert!(frames[4].contains("publishDiagnostics") && frames[4].contains("\"diagnostics\":[]"));
+    assert!(frames[5].contains("\"id\":4"));
 }
 
 #[test]

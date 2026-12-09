@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>name</key>
+	<string>SimpleRust</string>
+	<key>uuid</key>
+	<string>7c3b8e4e-3d58-4a3e-9a4a-8c2d6e5f1a90</string>
+	<key>contactName</key>
+	<string>SimpleRust Contributors</string>
+</dict>
+</plist>
