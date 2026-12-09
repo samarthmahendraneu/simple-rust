@@ -451,24 +451,38 @@ fn convert_let_rest(rest: &str) -> String {
 }
 
 fn convert_type_expr(ty: &str) -> String {
-    let t = ty.trim();
-    if let Some(rest) = t.strip_prefix("&'") {
-        if let Some((lt, after_lt)) = rest.split_once(' ') {
-            let after_lt = after_lt.trim_start();
-            if let Some(inner) = after_lt.strip_prefix("mut ") {
-                return format!("borrow lifetime {lt} mutable {}", convert_type_expr(inner));
+    let mut t = ty.trim();
+    let mut prefixes = Vec::new();
+    for _ in 0..64 {
+        if let Some(rest) = t.strip_prefix("&'") {
+            if let Some((lt, after_lt)) = rest.split_once(' ') {
+                let after_lt = after_lt.trim_start();
+                if let Some(inner) = after_lt.strip_prefix("mut ") {
+                    prefixes.push(format!("borrow lifetime {lt} mutable "));
+                    t = inner.trim();
+                    continue;
+                }
+                prefixes.push(format!("borrow lifetime {lt} "));
+                t = after_lt;
+                continue;
             }
-            return format!("borrow lifetime {lt} {}", convert_type_expr(after_lt));
         }
-    }
-    if let Some(rest) = t.strip_prefix("&mut ") {
-        return format!("borrow mutable {}", convert_type_expr(rest));
-    }
-    if let Some(rest) = t.strip_prefix('&') {
-        return format!("borrow {}", convert_type_expr(rest.trim()));
-    }
-    if let Some(rest) = t.strip_prefix("dyn ") {
-        return format!("dynamic {}", convert_type_expr(rest.trim()));
+        if let Some(rest) = t.strip_prefix("&mut ") {
+            prefixes.push("borrow mutable ".to_string());
+            t = rest.trim();
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix('&') {
+            prefixes.push("borrow ".to_string());
+            t = rest.trim();
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("dyn ") {
+            prefixes.push("dynamic ".to_string());
+            t = rest.trim();
+            continue;
+        }
+        break;
     }
 
     let mut out = t
@@ -493,7 +507,9 @@ fn convert_type_expr(ty: &str) -> String {
     out = replace_type_word(&out, "f64", "Float64");
     out = replace_type_word(&out, "bool", "Bool");
     out = replace_type_word(&out, "char", "Char");
-    out.replace("::", ".")
+    let mut full = prefixes.concat();
+    full.push_str(&out.replace("::", "."));
+    full
 }
 
 fn replace_type_word(input: &str, from: &str, to: &str) -> String {
@@ -541,9 +557,10 @@ fn convert_expr_tokens(expr: &str) -> String {
         }
         if in_string {
             if b == b'\\' && i + 1 < bytes.len() {
+                let ch = expr[i + 1..].chars().next().unwrap_or('\0');
                 out.push('\\');
-                out.push(bytes[i + 1] as char);
-                i += 2;
+                out.push(ch);
+                i += 1 + ch.len_utf8();
                 continue;
             }
             let ch = expr[i..].chars().next().unwrap_or('\0');
@@ -670,5 +687,16 @@ impl Point {
         assert!(sr.contains("Inc(Int32)"));
         assert!(sr.contains("implement Point:"));
         assert!(sr.contains("function sum(borrow self) -> Int32:"));
+    }
+
+    #[test]
+    fn handles_utf8_escapes_and_deep_ref_types_safely() {
+        let rust = "fn f() {\n    let s = \"\\é\";\n}\n";
+        let sr = convert_rust_to_simplerust(rust).expect("utf8 escape safe");
+        assert!(sr.contains("let s = \"\\é\""));
+
+        let deep_ty = format!("{}i32", "&".repeat(5000));
+        let conv = convert_type_expr(&deep_ty);
+        assert!(conv.starts_with("borrow "));
     }
 }

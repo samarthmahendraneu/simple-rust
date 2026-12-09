@@ -1,4 +1,4 @@
-# SimpleRust Language Specification (v0.1.0-alpha)
+# SimpleRust Language Specification (v0.2.0)
 
 This specification defines the currently implemented syntax and exact Rust lowering rules for SimpleRust. Every construct has a deterministic, zero-overhead Rust representation.
 
@@ -123,12 +123,9 @@ Because SimpleRust avoids sigil-heavy `!` macro syntax for standard printing:
 
 ## 4. Currently Unsupported Rust Features
 
-The following Rust capabilities are planned for Phases 3–4 and are **not yet supported** in v0.1.0-alpha:
-- Trait definitions (`trait Foo:` bodies) and associated types
-- Closures (`|x| ...`)
-- `async`/`await` and concurrency primitives syntax beyond standard library imports
-- Declarative (`macro_rules!`) and procedural macros
-- Arbitrary attributes (`#[derive(...)]`, `#[cfg(...)]`)
-- `unsafe` blocks and `extern "C"` FFI
-- Const generics (`const N: usize`)
-- Multi-file module declarations (`mod foo;`) and Cargo manifest dependency orchestration
+The following Rust capabilities remain unsupported in v0.2.0 and are tracked in [BACKLOG.md](BACKLOG.md) and [COMPATIBILITY.md](COMPATIBILITY.md):
+- `where` clauses on generic bounds and tuple structs (`struct Wrapper(Int32)`)
+- Or-patterns (`case 1 | 2:`) and struct field pattern destructuring (`case Point { x, y }:`)
+- User-defined declarative macros (`macro_rules!`) and procedural macro syntax adapters
+- Foreign library `extern "C" { ... }` blocks (individual `extern "C" function` declarations are supported)
+- Dedicated `std.thread` concurrency test suite and external online crate corpus (`serde`, `tokio`)

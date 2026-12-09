@@ -1,6 +1,6 @@
-# SimpleRust Grammar (EBNF, v0.1.0-alpha)
+# SimpleRust Grammar (EBNF, v0.2.0)
 
-This document defines the exact grammar accepted by `simplerust-parser` in v0.1.0-alpha.
+This document defines the exact grammar accepted by `simplerust-parser` in v0.2.0.
 
 ```ebnf
 Program         ::= ((DocComment | Attribute)* Item | NEWLINE)* EOF ;
@@ -38,7 +38,7 @@ EnumVariant     ::= DocComment? IDENT ( "(" TypeList ")" | ":" NEWLINE INDENT St
 TraitDecl       ::= "public"? "trait" IDENT GenericParams? ":" NEWLINE INDENT (AssocTypeDecl | TraitMethod | "pass" | NEWLINE)+ DEDENT ;
 AssocTypeDecl   ::= "type" IDENT (":" Type ("+" Type)*)? NEWLINE ;
 TraitMethod     ::= DocComment? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? (":" Block | NEWLINE) ;
-ImplDecl        ::= "implement" GenericParams? Type ("for" Type)? ":" NEWLINE INDENT (DocComment? ("type" IDENT "=" Type NEWLINE | FunctionDecl) | NEWLINE)+ DEDENT ;
+ImplDecl        ::= "implement" GenericParams? Type ("for" Type)? ":" NEWLINE INDENT ((DocComment | Attribute)* ("type" IDENT "=" Type NEWLINE | FunctionDecl) | NEWLINE)+ DEDENT ;
 
 Block           ::= NEWLINE INDENT Statement+ DEDENT ;
 
@@ -65,11 +65,14 @@ MatchStmt       ::= "match" Expr ":" NEWLINE INDENT MatchArm+ DEDENT ;
 MatchArm        ::= "case" Pattern ("if" Expr)? ":" Block ;
 AssignOrExprStmt::= Expr ( ("=" | "+=" | "-=" | "*=" | "/=") Expr )? NEWLINE ;
 
-Type            ::= "dynamic" Type
+Type            ::= INT | "true" | "false"
+                  | "dynamic" Type
                   | "borrow" ("lifetime" IDENT)? "mutable"? Type
                   | "(" (Type ("," Type)* ","?)? ")"
                   | "[" Type (";" Expr)? "]"
-                  | Path ("[" TypeList "]")? ;
+                  | ("Fn" | "FnMut" | "FnOnce") "(" TypeList? ")" ("->" Type)?
+                  | Path ("[" TypeArg ("," TypeArg)* ","? "]")? ;
+TypeArg         ::= (IDENT "=")? Type ;
 TypeList        ::= Type ("," Type)* ","? ;
 Path            ::= IDENT ( ("." | "::") IDENT )* ;
 

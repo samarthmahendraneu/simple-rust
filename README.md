@@ -2,75 +2,111 @@
 
 **Rust's power. Python's readability.**
 
-SimpleRust (`.sr`) is an indentation-based, readable frontend for the Rust programming language that compiles down to clean, semantic-preserving Rust source code and delegates ownership checking, type inference, LLVM optimization, and native code generation to `rustc` and Cargo.
+[![CI](https://github.com/samarthmahendraneu/simple-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/samarthmahendraneu/simple-rust/actions/workflows/ci.yml)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](Cargo.toml)
 
-## Why SimpleRust?
+**Website & Docs:** https://samarthmahendraneu.github.io/simple-rust/
 
-Rust's ownership model, zero-cost abstractions, and memory safety are unmatched, while its punctuation-dense syntax (`fn`, `pub`, `mut`, `&mut`, `::<>`, `{}`) adds cognitive friction. SimpleRust replaces noisy syntax with explicit, descriptive keywords and Python-style indentation while preserving **100% of Rust's semantics and zero runtime overhead**.
+SimpleRust (`.sr`) is an indentation-based, readable frontend for Rust that lowers cleanly to semantic-preserving Rust source code and delegates borrow checking, lifetime validation, trait resolution, LLVM optimization, and native code generation to `rustc` and Cargo.
 
-### Side-by-Side Example
+---
 
-**SimpleRust (`examples/ownership_borrow.sr`):**
-```python
-function append_greeting(message: borrow mutable String):
-    message.push_str(" world")
+## Side-by-Side Comparison
+
+| SimpleRust (`.sr`) | Lowered Rust (`.rs`) |
+|---|---|
+| ```python
+import std.collections: HashMap
+
+function update(msg: borrow mutable String):
+    msg.push_str("!")
 
 public function main():
-    let mutable text = String.from("hello")
-    append_greeting(borrow mutable text)
-    print("{}", text)
-```
+    let mutable users = HashMap[borrow str, Int32]()
+    users.insert("Alice", 25)
+    let mutable s = String.from("hi")
+    update(borrow mutable s)
+    print("{} {}", s, users.len())
+``` | ```rust
+use std::collections::HashMap;
 
-**Generated Rust:**
-```rust
-fn append_greeting(message: &mut String) {
-    message.push_str(" world");
+fn update(msg: &mut String) {
+    msg.push_str("!");
 }
 
 pub fn main() {
-    let mut text = String::from("hello");
-    append_greeting(&mut text);
-    println!("{}", text);
+    let mut users = HashMap::<&str, i32>::new();
+    users.insert("Alice", 25);
+    let mut s = String::from("hi");
+    update(&mut s);
+    println!("{} {}", s, users.len());
 }
-```
+``` |
 
-## Compiler Pipeline
+---
+
+## Architecture & Workspace
 
 ```text
-SimpleRust (.sr) -> Lexer & Indent -> Parser -> AST -> Lowering -> Rust (.rs) -> rustc -> Native Binary
+SimpleRust (.sr) ─▶ [Lexer & Indent] ─▶ [Parser] ─▶ [AST] ─▶ [Lowering] ─▶ Rust (.rs) ─▶ [rustc / Cargo] ─▶ Native Binary
 ```
 
-## Quick Start
+All 8 workspace crates enforce `#![forbid(unsafe_code)]` and depend exclusively on Rust `std` (zero third-party crates):
 
-Requires `rustc` and `cargo` (verified with `rustc 1.91.1`).
+- [`simplerust-diagnostics`](crates/simplerust-diagnostics) — `Span`, `LineCol`, `SourceFile`, rustc-style diagnostics
+- [`simplerust-ast`](crates/simplerust-ast) — Spanned AST for modules, traits, closures, attributes, generics, and control flow
+- [`simplerust-lexer`](crates/simplerust-lexer) — Spaces-only Python indentation (`INDENT`/`DEDENT`), `@attr`, `##` doc comments
+- [`simplerust-parser`](crates/simplerust-parser) — Recursive-descent + Pratt parser (`MAX_DEPTH = 64`)
+- [`simplerust-codegen`](crates/simplerust-codegen) — Semantic-preserving Rust lowering & `SourceMap`
+- [`simplerust-reverse`](crates/simplerust-reverse) — Rust → SimpleRust converter & directory migration tool
+- [`simplerust-format`](crates/simplerust-format) — Canonical 4-space formatter with parse verification
+- [`simplerust-cli`](crates/simplerust-cli) — CLI driver, `rustc` error remapping, Cargo bridge, benchmark runner, and stdio LSP
+
+VS Code syntax & indentation support lives in [`tooling/vscode-simplerust/`](tooling/vscode-simplerust/).
+
+---
+
+## Quick Start & CLI Commands
+
+Requires `rustc` and `cargo` (verified on `rustc 1.91.1`).
 
 ```bash
-# Run verification suite (fmt, clippy, unit/integration/differential tests)
-./scripts/verify.sh
-
-# Run a SimpleRust program directly
-cargo run -p simplerust-cli -- run examples/hello.sr
-
-# Transpile to Rust
-cargo run -p simplerust-cli -- transpile examples/ownership_borrow.sr
-
-# Type-check & borrow-check with source-mapped diagnostics
-cargo run -p simplerust-cli -- check examples/structs_and_control_flow.sr
-
-# Build a native binary
-cargo run -p simplerust-cli -- build examples/fibonacci.sr --release -o fib
-
-# Experimental Rust -> SimpleRust reverse conversion
-cargo run -p simplerust-cli -- convert tests/fixtures/roundtrip_basic.rs
+# Run full verification suite (fmt, clippy -D warnings, all unit & integration tests)
+bash scripts/verify.sh
 ```
+
+| Command | Purpose |
+|---|---|
+| `simplerust run <file.sr> [--release]` | Transpile, compile via `rustc`, and run |
+| `simplerust build <file.sr> [-o <out>] [--release]` | Compile native executable |
+| `simplerust check <file.sr>` | Type-check & borrow-check with `.sr` line remapping |
+| `simplerust test <file.sr>` | Compile & run `@test` functions via `rustc --test` |
+| `simplerust transpile <file.sr> [-o <out.rs>]` | Emit lowered Rust source |
+| `simplerust cargo-build [dir] [--release]` | Generate `.simplerust/Cargo.toml` and build offline |
+| `simplerust new <project_name>` | Scaffold a new `.sr` project |
+| `simplerust format [--check] <file.sr>` | Format `.sr` source canonically |
+| `simplerust convert <file.rs> [-o <out.sr>]` | Convert a Rust file to SimpleRust |
+| `simplerust migrate <src_dir> -o <dst_dir>` | Recursively convert `.rs` directories to `.sr` |
+| `simplerust benchmark <file.sr> <ref.rs> [--runs N]` | Compare release compile time & runtime vs `rustc -O` |
+| `simplerust lsp` | Run JSON-RPC 2.0 Language Server over stdio |
+
+---
+
+## Compatibility & Benchmarks
+
+- **Rust Feature Compatibility ([COMPATIBILITY.md](COMPATIBILITY.md)):** **10/19** Supported (52.6%), **7/19** Partial (36.8%), **2/19** Not Started (10.5%) across the 19 tracked Rust areas (**17/19** with verified working support).
+- **Performance ([BENCHMARKS.md](BENCHMARKS.md)):** On recursive `fib(35)` (`-O` / `--release`), SimpleRust median runtime is **26.92 ms** vs **26.60 ms** for `rustc -O` (runtime parity, zero overhead).
+
+---
 
 ## Project Documentation
 
-- [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) — Syntax and semantic lowering rules
-- [GRAMMAR.md](GRAMMAR.md) — Formal EBNF grammar
-- [ARCHITECTURE.md](ARCHITECTURE.md) — Compiler architecture & workspace layout
-- [ROADMAP.md](ROADMAP.md) — Milestone plan and exit criteria
-- [PROJECT_STATE.md](PROJECT_STATE.md) — Live status, test counts, and next actions
-- [COMPATIBILITY.md](COMPATIBILITY.md) — Rust feature compatibility matrix
-- [BENCHMARKS.md](BENCHMARKS.md) — Compile-time and runtime measurements vs `rustc`
-- [SECURITY.md](SECURITY.md) — Compiler security invariants
+- [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) — Language specification & exact lowering rules
+- [GRAMMAR.md](GRAMMAR.md) — EBNF grammar
+- [ARCHITECTURE.md](ARCHITECTURE.md) — Compiler pipeline & security invariants
+- [ROADMAP.md](ROADMAP.md) — Phases 1–7 exit criteria & completion status
+- [PROJECT_STATE.md](PROJECT_STATE.md) — Current test counts, metrics & next actions
+- [SECURITY.md](SECURITY.md) — Compiler security & threat model
+- [CHANGELOG.md](CHANGELOG.md) — Release history
+- [docs/tutorials/getting-started.md](docs/tutorials/getting-started.md) — Quickstart tutorial
+- [docs/factory-reports/](docs/factory-reports/) — Autonomous Software Factory reports

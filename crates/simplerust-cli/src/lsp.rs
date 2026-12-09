@@ -27,7 +27,7 @@ pub fn handle_lsp_io(reader: &mut dyn BufRead, writer: &mut dyn Write) -> io::Re
         match method.as_str() {
             "initialize" => {
                 if let Some(req_id) = id {
-                    let result = r#"{"capabilities":{"textDocumentSync":1,"documentFormattingProvider":true},"serverInfo":{"name":"simplerust-lsp","version":"0.1.0"}}"#;
+                    let result = r#"{"capabilities":{"textDocumentSync":1,"documentFormattingProvider":true},"serverInfo":{"name":"simplerust-lsp","version":"0.2.0"}}"#;
                     let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
                     write_lsp_frame(writer, &resp)?;
                 }
@@ -137,7 +137,7 @@ pub fn read_lsp_frame(reader: &mut dyn BufRead) -> io::Result<Option<String>> {
         }
     }
     let len = content_length.unwrap_or(0);
-    if len == 0 {
+    if len == 0 || len > 16 * 1024 * 1024 {
         return Ok(None);
     }
     let mut buf = vec![0u8; len];

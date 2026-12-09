@@ -2,20 +2,18 @@
 
 Ordered by priority and mapped to owning factory roles.
 
-## P0 — Immediate Next Cycle (Phase 2/3 Completion)
-1. **Trait definitions (`trait Name:`)** with required/default methods — *Principal Language Architect + Ownership Specialist*
-2. **Readable closure syntax** (e.g., `fn(x) => expr` or `lambda x: expr` with ADR evaluation) — *Principal Language Architect*
-3. **Multi-file `.sr` module compilation** (`simplerust build` compiling module trees) — *Rust Ecosystem Engineer*
-4. **Associated types & `dynamic Trait` end-to-end tests** — *Ownership Specialist + Verification Engineer*
+## P0 — Immediate Next Cycle (Ecosystem & Language Polish)
+1. **`where` clauses and tuple structs** (`struct Wrapper(Int32)`) — *Compiler Engineer + Transpiler Engineer*
+2. **Or-patterns (`case 1 | 2:`) and struct pattern destructuring (`case Point { x, y }:`)** — *Compiler Engineer + Transpiler Engineer*
+3. **External `extern "C"` blocks & concurrency conformance tests (`std.thread`)** — *Rust Ecosystem Engineer + Verification Engineer*
+4. **LSP hover/go-to-definition** in `crates/simplerust-cli/src/lsp.rs` — *Developer Experience Engineer*
 
-## P1 — Cargo & Ecosystem Integration (Phase 4)
-6. **`simplerust.toml` -> `Cargo.toml` generator** for external crate dependencies — *Rust Ecosystem Engineer*
-7. **Attributes (`#[derive(...)]` / `@derive(...)` ADR)** — *Principal Language Architect + Transpiler Engineer*
-8. **`async`/`await` syntax and lowering** — *Transpiler Engineer*
-9. **Native Rust escape blocks (`rust:` or `raw_rust:`)** tracked separately from native `.sr` syntax — *Principal Language Architect*
+## P1 — External Crate Corpus & Macro Compatibility
+5. **External crate test suite** (`serde`, `clap`, `tokio` via Cargo bridge in online CI) — *Rust Ecosystem Engineer*
+6. **Declarative macro invocation syntax & native-Rust escape block ADR** — *Principal Language Architect*
+7. **Multi-target `@cfg(...)` conditional compilation test matrix** — *Verification Engineer*
 
-## P2 — Reverse Transpilation & DX (Phases 5–6)
-10. **Expand `simplerust-reverse`** to handle `struct`, `enum`, `impl`, `match`, `Result`/`?`, and comment preservation — *Reverse Transpiler Engineer*
-11. **`simplerust format`** canonical `.sr` formatter — *Developer Experience Engineer*
-12. **`simplerust test`** command bridging to `rustc --test` / `cargo test` — *Developer Experience Engineer*
-13. **Column-accurate SourceMap spans** (currently line-level remapping) — *Developer Experience Engineer*
+## P2 — Hardening & Scale
+8. **`cargo-fuzz` LibFuzzer target** for `simplerust-lexer` + `simplerust-parser` — *Security & Reliability Engineer*
+9. **Column-accurate `SourceMap` spans** for `rustc` diagnostic remapping — *Developer Experience Engineer*
+10. **Expanded `simplerust-reverse` AST/syn-equivalent parser** for complex real-world crates — *Reverse Transpiler Engineer*

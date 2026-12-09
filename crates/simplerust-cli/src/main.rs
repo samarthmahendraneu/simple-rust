@@ -121,6 +121,10 @@ fn main() -> ExitCode {
                         out = Some(PathBuf::from(&args[i + 1]));
                         i += 2;
                     }
+                    "-o" => {
+                        eprintln!("error: missing output path after '-o'");
+                        return ExitCode::FAILURE;
+                    }
                     "--release" => {
                         release = true;
                         i += 1;
