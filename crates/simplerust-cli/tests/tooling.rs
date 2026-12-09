@@ -1,8 +1,11 @@
 use std::io::{BufReader, Cursor};
 use std::path::PathBuf;
+use std::process::Command;
 
 use simplerust_cli::lsp::{handle_lsp_io, read_lsp_frame, write_lsp_frame};
-use simplerust_cli::{benchmark_pair, format_file, TempFile};
+use simplerust_cli::{
+    benchmark_pair, eject_project, format_file, new_project, review_files, TempDir, TempFile,
+};
 use simplerust_format::format_source;
 
 fn workspace_root() -> PathBuf {
@@ -126,4 +129,63 @@ fn benchmark_cli_runs_and_matches_reference_output() {
     assert_eq!(report.sr_runs_ms.len(), 2);
     assert_eq!(report.rs_runs_ms.len(), 2);
     assert!(report.sr_size_bytes > 0);
+}
+
+#[test]
+fn review_command_produces_simplerust_diff_for_rust_changes() {
+    let old_rs = TempFile::new("review_old", "rs");
+    let new_rs = TempFile::new("review_new", "rs");
+    std::fs::write(
+        &old_rs.path,
+        "pub fn total(items: &Vec<i32>) -> i32 {\n    let sum = 0;\n    return sum;\n}\n",
+    )
+    .expect("write old rs");
+    std::fs::write(
+        &new_rs.path,
+        "pub fn total(items: &mut Vec<i32>) -> i32 {\n    let mut sum = 1;\n    return sum;\n}\n",
+    )
+    .expect("write new rs");
+
+    let single = review_files(&old_rs.path, None).expect("single review");
+    assert!(single.contains("public function total(items: borrow Vector[Int32]) -> Int32:"));
+
+    let diff = review_files(&old_rs.path, Some(&new_rs.path)).expect("diff review");
+    assert!(diff.contains("--- a/"));
+    assert!(diff.contains("+++ b/"));
+    assert!(diff.contains("-public function total(items: borrow Vector[Int32]) -> Int32:"));
+    assert!(diff.contains("+public function total(items: borrow mutable Vector[Int32]) -> Int32:"));
+    assert!(diff.contains("-    let sum = 0"));
+    assert!(diff.contains("+    let mutable sum = 1"));
+}
+
+#[test]
+fn eject_project_exports_standalone_compilable_rust_crate() {
+    let work = TempDir::new("eject_src").expect("temp work");
+    let proj = new_project(&work.path, "demo_service").expect("new_project");
+    let out_dir = work.path.join("ejected_rust");
+
+    let report = eject_project(&proj, &out_dir, true).expect("eject_project");
+    assert_eq!(report.transpiled, 1);
+
+    let cargo_toml = std::fs::read_to_string(out_dir.join("Cargo.toml")).expect("Cargo.toml");
+    assert!(cargo_toml.contains("name = \"demo_service\""));
+    assert!(!cargo_toml.contains("simplerust"));
+
+    let main_rs_path = out_dir.join("src").join("main.rs");
+    let main_rs = std::fs::read_to_string(&main_rs_path).expect("ejected main.rs");
+    assert!(main_rs.contains("pub fn main()"));
+
+    let bin_out = TempFile::new("ejected_bin", "out");
+    let compile = Command::new("rustc")
+        .arg("--edition=2021")
+        .arg(&main_rs_path)
+        .arg("-o")
+        .arg(&bin_out.path)
+        .output()
+        .expect("run rustc on ejected main.rs");
+    assert!(
+        compile.status.success(),
+        "rustc failed: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
 }

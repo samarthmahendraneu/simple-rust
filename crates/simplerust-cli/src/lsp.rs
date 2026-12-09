@@ -307,7 +307,10 @@ pub fn handle_lsp_io(reader: &mut dyn BufRead, writer: &mut dyn Write) -> io::Re
         match method {
             "initialize" => {
                 if let Some(req_id) = id {
-                    let result = r#"{"capabilities":{"textDocumentSync":{"openClose":true,"change":1,"save":true},"documentFormattingProvider":true},"serverInfo":{"name":"simplerust-lsp","version":"0.2.0"}}"#;
+                    let version = env!("CARGO_PKG_VERSION");
+                    let result = format!(
+                        r#"{{"capabilities":{{"textDocumentSync":{{"openClose":true,"change":1,"save":true}},"documentFormattingProvider":true}},"serverInfo":{{"name":"simplerust-lsp","version":"{version}"}}}}"#
+                    );
                     let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
                     write_lsp_frame(writer, &resp)?;
                 }

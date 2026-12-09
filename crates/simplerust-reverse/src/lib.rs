@@ -631,6 +631,221 @@ fn convert_expr_tokens(expr: &str) -> String {
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffOp {
+    Equal(usize, usize),
+    Delete(usize),
+    Insert(usize),
+}
+
+/// Computes a pure-standard-library unified diff between two text buffers.
+pub fn unified_diff(
+    old_label: &str,
+    new_label: &str,
+    old_text: &str,
+    new_text: &str,
+    context: usize,
+) -> String {
+    if old_text == new_text {
+        return String::new();
+    }
+
+    let old_lines: Vec<&str> = if old_text.is_empty() {
+        Vec::new()
+    } else {
+        old_text.lines().collect()
+    };
+    let new_lines: Vec<&str> = if new_text.is_empty() {
+        Vec::new()
+    } else {
+        new_text.lines().collect()
+    };
+
+    let ops = compute_diff_ops(&old_lines, &new_lines);
+    let change_positions: Vec<usize> = ops
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, op)| (!matches!(op, DiffOp::Equal(_, _))).then_some(idx))
+        .collect();
+    if change_positions.is_empty() {
+        return String::new();
+    }
+
+    // Group changes whose separating equal context overlaps.
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut g_start = change_positions[0];
+    let mut g_end = change_positions[0];
+    for &pos in change_positions.iter().skip(1) {
+        if pos.saturating_sub(g_end) <= context.saturating_mul(2).saturating_add(1) {
+            g_end = pos;
+        } else {
+            groups.push((g_start, g_end));
+            g_start = pos;
+            g_end = pos;
+        }
+    }
+    groups.push((g_start, g_end));
+
+    let mut out = format!("--- {old_label}\n+++ {new_label}\n");
+    for (start_chg, end_chg) in groups {
+        let win_start = start_chg.saturating_sub(context);
+        let win_end = (end_chg + context + 1).min(ops.len());
+        let slice = &ops[win_start..win_end];
+
+        let mut old_before = 0usize;
+        let mut new_before = 0usize;
+        for op in &ops[..win_start] {
+            match op {
+                DiffOp::Equal(_, _) => {
+                    old_before += 1;
+                    new_before += 1;
+                }
+                DiffOp::Delete(_) => old_before += 1,
+                DiffOp::Insert(_) => new_before += 1,
+            }
+        }
+
+        let mut old_count = 0usize;
+        let mut new_count = 0usize;
+        for op in slice {
+            match op {
+                DiffOp::Equal(_, _) => {
+                    old_count += 1;
+                    new_count += 1;
+                }
+                DiffOp::Delete(_) => old_count += 1,
+                DiffOp::Insert(_) => new_count += 1,
+            }
+        }
+
+        let old_start = if old_count == 0 {
+            old_before
+        } else {
+            old_before + 1
+        };
+        let new_start = if new_count == 0 {
+            new_before
+        } else {
+            new_before + 1
+        };
+
+        out.push_str(&format!(
+            "@@ -{old_start},{old_count} +{new_start},{new_count} @@\n"
+        ));
+        for op in slice {
+            match *op {
+                DiffOp::Equal(oi, _) => {
+                    out.push(' ');
+                    out.push_str(old_lines[oi]);
+                    out.push('\n');
+                }
+                DiffOp::Delete(oi) => {
+                    out.push('-');
+                    out.push_str(old_lines[oi]);
+                    out.push('\n');
+                }
+                DiffOp::Insert(ni) => {
+                    out.push('+');
+                    out.push_str(new_lines[ni]);
+                    out.push('\n');
+                }
+            }
+        }
+    }
+    out
+}
+
+fn compute_diff_ops(old_lines: &[&str], new_lines: &[&str]) -> Vec<DiffOp> {
+    let m = old_lines.len();
+    let n = new_lines.len();
+    if m.saturating_mul(n) > 2_000_000 {
+        let mut prefix = 0usize;
+        while prefix < m && prefix < n && old_lines[prefix] == new_lines[prefix] {
+            prefix += 1;
+        }
+        let mut suffix = 0usize;
+        while suffix + prefix < m
+            && suffix + prefix < n
+            && old_lines[m - 1 - suffix] == new_lines[n - 1 - suffix]
+        {
+            suffix += 1;
+        }
+        let mut ops = Vec::with_capacity(m + n);
+        for i in 0..prefix {
+            ops.push(DiffOp::Equal(i, i));
+        }
+        for i in prefix..(m - suffix) {
+            ops.push(DiffOp::Delete(i));
+        }
+        for j in prefix..(n - suffix) {
+            ops.push(DiffOp::Insert(j));
+        }
+        for k in 0..suffix {
+            ops.push(DiffOp::Equal(m - suffix + k, n - suffix + k));
+        }
+        return ops;
+    }
+
+    let stride = n + 1;
+    let mut dp = vec![0usize; (m + 1) * stride];
+    for i in (0..m).rev() {
+        for j in (0..n).rev() {
+            dp[i * stride + j] = if old_lines[i] == new_lines[j] {
+                dp[(i + 1) * stride + (j + 1)] + 1
+            } else {
+                dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+            };
+        }
+    }
+
+    let mut ops = Vec::with_capacity(m + n);
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < m && j < n {
+        if old_lines[i] == new_lines[j] {
+            ops.push(DiffOp::Equal(i, j));
+            i += 1;
+            j += 1;
+        } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+            ops.push(DiffOp::Delete(i));
+            i += 1;
+        } else {
+            ops.push(DiffOp::Insert(j));
+            j += 1;
+        }
+    }
+    while i < m {
+        ops.push(DiffOp::Delete(i));
+        i += 1;
+    }
+    while j < n {
+        ops.push(DiffOp::Insert(j));
+        j += 1;
+    }
+    ops
+}
+
+/// Converts two Rust source files into SimpleRust and returns a unified diff for PR/code review.
+pub fn review_rust_diff(old_path: &Path, new_path: &Path) -> Result<String, String> {
+    let old_rs = fs::read_to_string(old_path)
+        .map_err(|e| format!("failed to read '{}': {e}", old_path.display()))?;
+    let new_rs = fs::read_to_string(new_path)
+        .map_err(|e| format!("failed to read '{}': {e}", new_path.display()))?;
+    let old_sr = convert_rust_to_simplerust(&old_rs)?;
+    let new_sr = convert_rust_to_simplerust(&new_rs)?;
+
+    let old_stem = old_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("old");
+    let new_stem = new_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("new");
+    let old_label = format!("a/{old_stem}.sr");
+    let new_label = format!("b/{new_stem}.sr");
+    Ok(unified_diff(&old_label, &new_label, &old_sr, &new_sr, 3))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -698,5 +913,19 @@ impl Point {
         let deep_ty = format!("{}i32", "&".repeat(5000));
         let conv = convert_type_expr(&deep_ty);
         assert!(conv.starts_with("borrow "));
+    }
+
+    #[test]
+    fn unified_diff_shows_readable_simplerust_changes() {
+        let old = "public function main():\n    let x = 1\n    print(\"{}\", x)\n";
+        let new = "public function main():\n    let mutable x = 2\n    print(\"{}\", x)\n";
+        let diff = unified_diff("a/main.sr", "b/main.sr", old, new, 3);
+        assert!(diff.contains("--- a/main.sr"));
+        assert!(diff.contains("+++ b/main.sr"));
+        assert!(diff.contains("@@ -1,3 +1,3 @@"));
+        assert!(diff.contains("-    let x = 1"));
+        assert!(diff.contains("+    let mutable x = 2"));
+        assert!(diff.contains(" public function main():"));
+        assert!(unified_diff("a/main.sr", "b/main.sr", old, old, 3).is_empty());
     }
 }

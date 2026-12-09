@@ -13,7 +13,9 @@ use simplerust_diagnostics::SourceFile;
 use simplerust_format::format_source;
 use simplerust_lexer::lex;
 use simplerust_parser::parse;
-use simplerust_reverse::{convert_rust_to_simplerust, migrate_directory, MigrationReport};
+use simplerust_reverse::{
+    convert_rust_to_simplerust, migrate_directory, review_rust_diff, MigrationReport,
+};
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -591,6 +593,133 @@ pub fn convert_file(input: &Path, out_path: Option<&Path>) -> Result<String, Str
 /// Recursively migrates a Rust directory into SimpleRust `.sr` files.
 pub fn migrate_dir(src_dir: &Path, dst_dir: &Path) -> Result<MigrationReport, String> {
     migrate_directory(src_dir, dst_dir)
+}
+
+/// Renders either a single `.rs` file in SimpleRust or a unified `.sr` diff between two `.rs` revisions.
+pub fn review_files(first: &Path, second: Option<&Path>) -> Result<String, String> {
+    match second {
+        Some(new_path) => review_rust_diff(first, new_path),
+        None => convert_file(first, None),
+    }
+}
+
+/// Result of exporting a SimpleRust project into a standalone Cargo/Rust crate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EjectReport {
+    pub transpiled: usize,
+    pub files: Vec<PathBuf>,
+    pub formatted_with_rustfmt: bool,
+}
+
+/// Ejects a SimpleRust project into a zero-lock-in, standalone Rust/Cargo crate.
+pub fn eject_project(
+    src_dir: &Path,
+    dst_dir: &Path,
+    run_rustfmt: bool,
+) -> Result<EjectReport, String> {
+    if !src_dir.is_dir() {
+        return Err(format!("'{}' is not a directory", src_dir.display()));
+    }
+    fs::create_dir_all(dst_dir)
+        .map_err(|e| format!("failed to create '{}': {e}", dst_dir.display()))?;
+
+    let canonical_dst = fs::canonicalize(dst_dir).ok();
+    let manifest_path = src_dir.join("simplerust.toml");
+    if manifest_path.is_file() {
+        let manifest_src = fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("failed to read '{}': {e}", manifest_path.display()))?;
+        let pkg_name = parse_toml_field(&manifest_src, "name")
+            .unwrap_or_else(|| "simplerust_ejected".to_string());
+        let pkg_version =
+            parse_toml_field(&manifest_src, "version").unwrap_or_else(|| "0.1.0".to_string());
+        let pkg_edition =
+            parse_toml_field(&manifest_src, "edition").unwrap_or_else(|| "2021".to_string());
+
+        let mut cargo_toml = format!(
+            "[package]\nname = \"{pkg_name}\"\nversion = \"{pkg_version}\"\nedition = \"{pkg_edition}\"\n"
+        );
+        for header in ["[dependencies]", "[dev-dependencies]", "[features]"] {
+            let section = extract_toml_section(&manifest_src, header);
+            if !section.is_empty() {
+                cargo_toml.push('\n');
+                cargo_toml.push_str(&section);
+                cargo_toml.push('\n');
+            }
+        }
+        fs::write(dst_dir.join("Cargo.toml"), cargo_toml)
+            .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
+    }
+
+    let mut report = EjectReport {
+        transpiled: 0,
+        files: Vec::new(),
+        formatted_with_rustfmt: false,
+    };
+    eject_walk(
+        src_dir,
+        src_dir,
+        dst_dir,
+        canonical_dst.as_deref(),
+        &mut report,
+    )?;
+
+    if run_rustfmt && !report.files.is_empty() {
+        if let Ok(output) = Command::new("rustfmt")
+            .arg("--edition=2021")
+            .args(&report.files)
+            .output()
+        {
+            if output.status.success() {
+                report.formatted_with_rustfmt = true;
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+fn eject_walk(
+    root: &Path,
+    current: &Path,
+    dst_root: &Path,
+    canonical_dst: Option<&Path>,
+    report: &mut EjectReport,
+) -> Result<(), String> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(current)
+        .map_err(|e| format!("failed to read '{}': {e}", current.display()))?
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .collect();
+    entries.sort();
+
+    for path in entries {
+        if path.is_dir() {
+            let dir_name = path.file_name().and_then(|s| s.to_str());
+            if matches!(dir_name, Some("target" | ".simplerust" | ".git")) {
+                continue;
+            }
+            if let Some(dst_canon) = canonical_dst {
+                if fs::canonicalize(&path).ok().as_deref() == Some(dst_canon) {
+                    continue;
+                }
+            }
+            eject_walk(root, &path, dst_root, canonical_dst, report)?;
+        } else if path.extension().and_then(|s| s.to_str()) == Some("sr") {
+            let rel = path.strip_prefix(root).unwrap_or(&path);
+            let dst_path = dst_root.join(rel).with_extension("rs");
+            if let Some(parent) = dst_path.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
+            }
+            let src = fs::read_to_string(&path)
+                .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+            let compiled = compile_source(&path.display().to_string(), &src)?;
+            fs::write(&dst_path, &compiled.rust_code)
+                .map_err(|e| format!("failed to write '{}': {e}", dst_path.display()))?;
+            report.transpiled += 1;
+            report.files.push(dst_path);
+        }
+    }
+    Ok(())
 }
 
 /// Formats a `.sr` file in-place or verifies canonical formatting in check mode.

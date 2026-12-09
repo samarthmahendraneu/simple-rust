@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use simplerust_cli::{
-    benchmark_pair, build_cargo_project, build_file, check_file, convert_file, format_file, lsp,
-    migrate_dir, new_project, run_file, test_file, transpile_file,
+    benchmark_pair, build_cargo_project, build_file, check_file, convert_file, eject_project,
+    format_file, lsp, migrate_dir, new_project, review_files, run_file, test_file, transpile_file,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -28,6 +28,8 @@ COMMANDS:
     new <project_name>                           Scaffold a new SimpleRust project
     convert <file.rs> [-o <out.sr>]              Convert Rust subset to SimpleRust
     migrate <src_dir> -o <dst_dir>               Recursively convert .rs files to .sr
+    review <file.rs> [<new.rs>]                  Render .rs file or diff in readable SimpleRust
+    eject <src_dir> -o <dst_dir> [--no-fmt]      Export standalone Rust/Cargo crate (zero lock-in)
     format [--check] <file.sr>                   Format SimpleRust source canonically
     benchmark <file.sr> <ref.rs> [--runs N]      Benchmark SimpleRust against reference Rust
     lsp                                          Start Language Server Protocol over stdio
@@ -303,6 +305,58 @@ fn main() -> ExitCode {
                         }
                         ExitCode::FAILURE
                     }
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "review" => {
+            if args.len() < 2 || args.len() > 3 {
+                eprintln!("error: usage: simplerust review <file.rs> [<new.rs>]");
+                return ExitCode::FAILURE;
+            }
+            let first = Path::new(&args[1]);
+            let second = args.get(2).map(Path::new);
+            match review_files(first, second) {
+                Ok(rendered) => {
+                    print!("{rendered}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "eject" => {
+            if args.len() < 4 || args[2] != "-o" {
+                eprintln!("error: usage: simplerust eject <src_dir> -o <dst_dir> [--no-fmt]");
+                return ExitCode::FAILURE;
+            }
+            let mut run_rustfmt = true;
+            for flag in args.iter().skip(4) {
+                if flag == "--no-fmt" {
+                    run_rustfmt = false;
+                } else {
+                    eprintln!("error: unknown option '{flag}'");
+                    return ExitCode::FAILURE;
+                }
+            }
+            match eject_project(Path::new(&args[1]), Path::new(&args[3]), run_rustfmt) {
+                Ok(report) => {
+                    println!(
+                        "ejected {} Rust file(s) to '{}' (rustfmt: {})",
+                        report.transpiled,
+                        args[3],
+                        if report.formatted_with_rustfmt {
+                            "applied"
+                        } else {
+                            "skipped"
+                        }
+                    );
+                    ExitCode::SUCCESS
                 }
                 Err(err) => {
                     eprintln!("error: {err}");
