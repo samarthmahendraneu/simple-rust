@@ -53,9 +53,11 @@ impl Generator {
     fn new(program: &Program) -> Self {
         let mut path_roots = HashSet::new();
         for builtin in [
-            "std", "core", "alloc", "String", "Vec", "Vector", "HashMap", "HashSet", "BTreeMap",
+            "std", "core", "alloc", "Self", "crate", "super", "Int8", "Int16", "Int32", "Int64",
+            "Int128", "ISize", "UInt8", "UInt16", "UInt32", "UInt64", "UInt128", "USize",
+            "Float32", "Float64", "String", "Vec", "Vector", "HashMap", "HashSet", "BTreeMap",
             "BTreeSet", "Option", "Result", "Box", "Rc", "Arc", "File", "Path", "PathBuf", "Ok",
-            "Err", "Some", "None", "Ordering",
+            "Err", "Some", "Ordering",
         ] {
             path_roots.insert(builtin.to_string());
         }
@@ -271,7 +273,7 @@ impl Generator {
         let vis = if func.is_public { "pub " } else { "" };
         let async_kw = if func.is_async { "async " } else { "" };
         let abi_kw = match &func.abi {
-            Some(abi) => format!("extern \"{abi}\" "),
+            Some(abi) => format!("extern {} ", format_rust_string_literal(abi)),
             None => String::new(),
         };
         let gen = self.emit_generics(&func.generics);
@@ -652,8 +654,12 @@ impl Generator {
                 }
             }
             PatternKind::Tuple(items) => {
-                let parts: Vec<String> = items.iter().map(|p| self.format_pattern(p)).collect();
-                format!("({})", parts.join(", "))
+                if items.len() == 1 {
+                    format!("({},)", self.format_pattern(&items[0]))
+                } else {
+                    let parts: Vec<String> = items.iter().map(|p| self.format_pattern(p)).collect();
+                    format!("({})", parts.join(", "))
+                }
             }
             PatternKind::Literal(expr) => self.format_expr(expr),
             PatternKind::Variant { path, args } => {
@@ -679,7 +685,7 @@ impl Generator {
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {
-                    if i == 0 && segs.len() == 1 {
+                    if i == 0 {
                         map_type_name(s).to_string()
                     } else {
                         s.clone()
@@ -692,7 +698,12 @@ impl Generator {
                 format!("{kw}{}", self.format_expr(expr))
             }
             ExprKind::Try(inner) => match &inner.kind {
-                ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Range { .. } => {
+                ExprKind::Binary { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Range { .. }
+                | ExprKind::Borrow { .. }
+                | ExprKind::Closure { .. }
+                | ExprKind::Await(_) => {
                     format!("({})?", self.format_expr(inner))
                 }
                 _ => format!("{}?", self.format_expr(inner)),
@@ -772,7 +783,7 @@ impl Generator {
                 } else {
                     let t_strs: Vec<String> =
                         type_args.iter().map(|t| self.format_type(t)).collect();
-                    if args.is_empty() {
+                    if args.is_empty() && is_constructor_callee(callee) {
                         format!("{callee_str}::<{}>::new()", t_strs.join(", "))
                     } else {
                         format!(
@@ -847,13 +858,20 @@ impl Generator {
     }
 
     fn format_expr_with_parens(&self, expr: &Expr, parent_op: BinaryOp, is_left: bool) -> String {
-        if let ExprKind::Binary { op, .. } = &expr.kind {
-            let parent_prec = precedence(parent_op);
-            let child_prec = precedence(*op);
-            let needs_parens = child_prec < parent_prec || (!is_left && child_prec == parent_prec);
-            if needs_parens {
+        match &expr.kind {
+            ExprKind::Binary { op, .. } => {
+                let parent_prec = precedence(parent_op);
+                let child_prec = precedence(*op);
+                let needs_parens =
+                    child_prec < parent_prec || (!is_left && child_prec == parent_prec);
+                if needs_parens {
+                    return format!("({})", self.format_expr(expr));
+                }
+            }
+            ExprKind::Range { .. } => {
                 return format!("({})", self.format_expr(expr));
             }
+            _ => {}
         }
         self.format_expr(expr)
     }
@@ -957,6 +975,31 @@ fn map_type_name(name: &str) -> &str {
         "Vector" => "Vec",
         other => other,
     }
+}
+
+fn is_constructor_callee(callee: &Expr) -> bool {
+    let last_seg = match &callee.kind {
+        ExprKind::Ident(name) => Some(name.as_str()),
+        ExprKind::Path(segs) => segs.last().map(String::as_str),
+        ExprKind::FieldAccess { field, .. } => Some(field.as_str()),
+        _ => None,
+    };
+    let Some(name) = last_seg else {
+        return false;
+    };
+    matches!(
+        name,
+        "Vector"
+            | "Vec"
+            | "HashMap"
+            | "HashSet"
+            | "BTreeMap"
+            | "BTreeSet"
+            | "Box"
+            | "String"
+            | "Option"
+            | "Result"
+    ) || name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
 }
 
 fn precedence(op: BinaryOp) -> u8 {

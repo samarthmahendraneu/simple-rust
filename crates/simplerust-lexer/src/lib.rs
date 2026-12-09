@@ -443,7 +443,14 @@ impl<'a> Lexer<'a> {
             while self.pos < self.bytes.len() {
                 let b = self.bytes[self.pos];
                 if in_str {
+                    if b == b'\n' || b == b'\r' {
+                        break;
+                    }
                     if b == b'\\' && self.pos + 1 < self.bytes.len() {
+                        let next_b = self.bytes[self.pos + 1];
+                        if next_b == b'\n' || next_b == b'\r' {
+                            break;
+                        }
                         let ch = self.src[self.pos + 1..].chars().next().unwrap_or('\0');
                         self.pos += 1 + ch.len_utf8();
                         continue;
@@ -487,7 +494,7 @@ impl<'a> Lexer<'a> {
                 return;
             }
         }
-        let raw = self.src[raw_start..self.pos].replace('.', "::");
+        let raw = normalize_attr_paths(&self.src[raw_start..self.pos]);
         self.tokens.push(Token::new(
             TokenKind::Attribute(raw),
             Span::new(start, self.pos),
@@ -495,14 +502,16 @@ impl<'a> Lexer<'a> {
         while matches!(self.peek_byte(), Some(b' ')) {
             self.pos += 1;
         }
-        if self.peek_byte() == Some(b'\r') {
-            self.pos += 1;
-        }
-        if self.peek_byte() == Some(b'\n') {
-            self.pos += 1;
-        }
-        if self.bracket_depth == 0 {
-            self.at_line_start = true;
+        if matches!(self.peek_byte(), Some(b'\r' | b'\n') | None) {
+            if self.peek_byte() == Some(b'\r') {
+                self.pos += 1;
+            }
+            if self.peek_byte() == Some(b'\n') {
+                self.pos += 1;
+            }
+            if self.bracket_depth == 0 {
+                self.at_line_start = true;
+            }
         }
     }
 
@@ -524,7 +533,8 @@ impl<'a> Lexer<'a> {
                 b'\\' => {
                     let esc_start = self.pos;
                     self.pos += 1;
-                    if self.pos >= self.bytes.len() {
+                    if self.pos >= self.bytes.len() || matches!(self.bytes[self.pos], b'\n' | b'\r')
+                    {
                         break;
                     }
                     let esc = self.src[self.pos..].chars().next().unwrap_or('\u{FFFD}');
@@ -567,14 +577,21 @@ impl<'a> Lexer<'a> {
         let start = self.pos;
         self.pos += 1; // opening '\''
         let mut raw = String::new();
+        let mut char_count = 0usize;
         while self.pos < self.bytes.len() {
             let b = self.bytes[self.pos];
             if b == b'\'' {
                 self.pos += 1;
-                if raw.is_empty() {
+                if char_count == 0 {
                     self.diagnostics.push(Diagnostic::error(
                         "E0004",
                         "empty character literal",
+                        Span::new(start, self.pos),
+                    ));
+                } else if char_count > 1 {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0004",
+                        "character literal may only contain one codepoint",
                         Span::new(start, self.pos),
                     ));
                 } else {
@@ -589,17 +606,77 @@ impl<'a> Lexer<'a> {
                 break;
             }
             if b == b'\\' {
+                let esc_start = self.pos;
                 raw.push('\\');
                 self.pos += 1;
-                if self.pos < self.bytes.len() {
-                    let ch = self.src[self.pos..].chars().next().unwrap_or('\u{FFFD}');
-                    raw.push(ch);
-                    self.pos += ch.len_utf8();
+                if self.pos >= self.bytes.len() || matches!(self.bytes[self.pos], b'\n' | b'\r') {
+                    break;
                 }
+                let esc = self.src[self.pos..].chars().next().unwrap_or('\u{FFFD}');
+                raw.push(esc);
+                self.pos += esc.len_utf8();
+                match esc {
+                    'n' | 'r' | 't' | '\\' | '\'' | '"' | '0' => {}
+                    'x' => {
+                        let mut ok = true;
+                        for _ in 0..2 {
+                            match self.peek_byte() {
+                                Some(h) if h.is_ascii_hexdigit() => {
+                                    raw.push(h as char);
+                                    self.pos += 1;
+                                }
+                                _ => {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if !ok {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0004",
+                                "invalid hex escape in character literal",
+                                Span::new(esc_start, self.pos),
+                            ));
+                        }
+                    }
+                    'u' if self.peek_byte() == Some(b'{') => {
+                        raw.push('{');
+                        self.pos += 1;
+                        let mut digits = 0usize;
+                        while let Some(h) = self.peek_byte() {
+                            if h.is_ascii_hexdigit() {
+                                raw.push(h as char);
+                                self.pos += 1;
+                                digits += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        if self.peek_byte() == Some(b'}') && (1..=6).contains(&digits) {
+                            raw.push('}');
+                            self.pos += 1;
+                        } else {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0004",
+                                "invalid unicode escape in character literal",
+                                Span::new(esc_start, self.pos),
+                            ));
+                        }
+                    }
+                    other => {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0004",
+                            format!("unknown character escape '\\{other}'"),
+                            Span::new(esc_start, self.pos),
+                        ));
+                    }
+                }
+                char_count += 1;
             } else {
                 let ch = self.src[self.pos..].chars().next().unwrap_or('\u{FFFD}');
                 raw.push(ch);
                 self.pos += ch.len_utf8();
+                char_count += 1;
             }
         }
         self.diagnostics.push(Diagnostic::error(
@@ -616,14 +693,43 @@ impl<'a> Lexer<'a> {
         // Handle hex / binary / octal prefixes
         if self.bytes[self.pos] == b'0' {
             if let Some(prefix) = self.peek_byte_at(1) {
-                if matches!(prefix, b'x' | b'X' | b'b' | b'B' | b'o' | b'O') {
+                if matches!(prefix, b'x' | b'b' | b'o') {
                     self.pos += 2;
+                    let mut digits = 0usize;
                     while let Some(b) = self.peek_byte() {
-                        if b.is_ascii_hexdigit() || b == b'_' {
+                        let valid_digit = match prefix {
+                            b'x' => b.is_ascii_hexdigit(),
+                            b'b' => matches!(b, b'0' | b'1'),
+                            b'o' => matches!(b, b'0'..=b'7'),
+                            _ => false,
+                        };
+                        if valid_digit {
+                            digits += 1;
+                            self.pos += 1;
+                        } else if b == b'_' {
                             self.pos += 1;
                         } else {
                             break;
                         }
+                    }
+                    if digits == 0 {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0004",
+                            "numeric literal missing digits after radix prefix",
+                            Span::new(start, self.pos),
+                        ));
+                        return;
+                    }
+                    if matches!(prefix, b'b' | b'o')
+                        && self.peek_byte().is_some_and(|b| b.is_ascii_digit())
+                    {
+                        self.pos += 1;
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0004",
+                            "invalid digit for base literal",
+                            Span::new(start, self.pos),
+                        ));
+                        return;
                     }
                     self.consume_ident_suffix();
                     let text = self.src[start..self.pos].to_string();
@@ -668,12 +774,24 @@ impl<'a> Lexer<'a> {
             if matches!(self.peek_byte(), Some(b'+' | b'-')) {
                 self.pos += 1;
             }
+            let mut exp_digits = 0usize;
             while let Some(b) = self.peek_byte() {
-                if b.is_ascii_digit() || b == b'_' {
+                if b.is_ascii_digit() {
+                    exp_digits += 1;
+                    self.pos += 1;
+                } else if b == b'_' {
                     self.pos += 1;
                 } else {
                     break;
                 }
+            }
+            if exp_digits == 0 {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0004",
+                    "expected at least one digit in exponent",
+                    Span::new(start, self.pos),
+                ));
+                return;
             }
         }
 
@@ -841,6 +959,51 @@ impl<'a> Lexer<'a> {
         self.tokens
             .push(Token::new(kind, Span::new(start, self.pos)));
     }
+}
+
+fn normalize_attr_paths(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    let mut in_str = false;
+    let mut in_char = false;
+
+    while let Some(ch) = chars.next() {
+        if in_str {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some(esc) = chars.next() {
+                    out.push(esc);
+                }
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        if in_char {
+            out.push(ch);
+            if ch == '\\' {
+                if let Some(esc) = chars.next() {
+                    out.push(esc);
+                }
+            } else if ch == '\'' {
+                in_char = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_str = true;
+                out.push('"');
+            }
+            '\'' => {
+                in_char = true;
+                out.push('\'');
+            }
+            '.' => out.push_str("::"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

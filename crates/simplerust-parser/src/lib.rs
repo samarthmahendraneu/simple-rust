@@ -546,10 +546,10 @@ impl<'a> Parser<'a> {
 
         let is_mutable = self.eat(&TokenKind::Mutable);
         let (name, n_span) = self.expect_ident("expected parameter name")?;
-        if name == "self" && !is_mutable && !matches!(self.peek_kind(), TokenKind::Colon) {
+        if name == "self" && !matches!(self.peek_kind(), TokenKind::Colon) {
             return Some(Param::SelfParam {
                 is_borrow: false,
-                is_mutable: false,
+                is_mutable,
                 span: start.merge(n_span),
             });
         }
@@ -1507,9 +1507,43 @@ impl<'a> Parser<'a> {
                     span: start,
                 })
             }
+            TokenKind::FloatLit(v) => {
+                self.advance();
+                Some(Pattern {
+                    kind: PatternKind::Literal(Expr {
+                        kind: ExprKind::FloatLit(v),
+                        span: start,
+                    }),
+                    span: start,
+                })
+            }
             TokenKind::Minus => {
                 self.advance();
-                let lit = self.parse_primary()?;
+                let lit = match self.peek_kind().clone() {
+                    TokenKind::IntLit(v) => {
+                        let sp = self.advance().span;
+                        Expr {
+                            kind: ExprKind::IntLit(v),
+                            span: sp,
+                        }
+                    }
+                    TokenKind::FloatLit(v) => {
+                        let sp = self.advance().span;
+                        Expr {
+                            kind: ExprKind::FloatLit(v),
+                            span: sp,
+                        }
+                    }
+                    _ => {
+                        let sp = self.peek().span;
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0104",
+                            "expected numeric literal after '-' in pattern",
+                            sp,
+                        ));
+                        return None;
+                    }
+                };
                 let end = lit.span;
                 Some(Pattern {
                     kind: PatternKind::Literal(Expr {
@@ -1890,14 +1924,25 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        if !self.eat(&TokenKind::RBracket) || type_args.is_empty() || !self.eat(&TokenKind::LParen)
+        if !self.eat(&TokenKind::RBracket)
+            || type_args.is_empty()
+            || !self.eat(&TokenKind::LParen)
+            || !looks_like_type_arg_list(&type_args)
         {
             self.pos = saved_pos;
             self.diagnostics.truncate(saved_diag_len);
             return None;
         }
-        let args = self.parse_arg_list()?;
-        let close = self.expect(&TokenKind::RParen, "expected ')' after generic call")?;
+        let Some(args) = self.parse_arg_list() else {
+            self.pos = saved_pos;
+            self.diagnostics.truncate(saved_diag_len);
+            return None;
+        };
+        let Some(close) = self.expect(&TokenKind::RParen, "expected ')' after generic call") else {
+            self.pos = saved_pos;
+            self.diagnostics.truncate(saved_diag_len);
+            return None;
+        };
         Some((type_args, args, close.span))
     }
 
@@ -2149,6 +2194,24 @@ impl<'a> Parser<'a> {
                 None
             }
         }
+    }
+}
+
+fn looks_like_type_arg_list(args: &[Type]) -> bool {
+    if args.len() > 1 {
+        return true;
+    }
+    match &args[0].kind {
+        TypeKind::ConstExpr(_) => false,
+        TypeKind::Named {
+            path,
+            args,
+            assoc_args: _,
+        } if path.len() == 1 && args.is_empty() => {
+            let name = path[0].as_str();
+            name == "str" || name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+        }
+        _ => true,
     }
 }
 

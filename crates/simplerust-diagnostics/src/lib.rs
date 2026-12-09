@@ -47,10 +47,13 @@ impl SourceFile {
         let name = name.into();
         let source = source.into();
         let mut line_starts = vec![0];
-        for (idx, b) in source.bytes().enumerate() {
-            if b == b'\n' {
+        let bytes = source.as_bytes();
+        let mut idx = 0;
+        while idx < bytes.len() {
+            if bytes[idx] == b'\n' || (bytes[idx] == b'\r' && bytes.get(idx + 1) != Some(&b'\n')) {
                 line_starts.push(idx + 1);
             }
+            idx += 1;
         }
         Self {
             name,
@@ -155,7 +158,7 @@ impl Diagnostic {
         let carets = "^".repeat(caret_len);
 
         let mut out = format!(
-            "{}[{}]: {}\n {}--> {}:{}:{}\n {} |\n{:>width$} | {}\n {} | {}{}",
+            "{}[{}]: {}\n{}--> {}:{}:{}\n{} |\n{:>width$} | {}\n{} | {}{}",
             self.severity,
             self.code,
             self.message,
@@ -173,7 +176,7 @@ impl Diagnostic {
         );
 
         if let Some(hint) = &self.hint {
-            out.push_str(&format!("\n {} = help: {}", pad, hint));
+            out.push_str(&format!("\n{} = help: {}", pad, hint));
         }
         out
     }

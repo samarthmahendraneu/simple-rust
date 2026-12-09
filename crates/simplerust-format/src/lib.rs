@@ -42,21 +42,37 @@ pub fn format_source(source: &str) -> Result<String, String> {
 
         let leading_spaces = trimmed_end.bytes().take_while(|b| *b == b' ').count();
         let body = &trimmed_end[leading_spaces..];
+        let is_plain_comment =
+            body.starts_with('#') && (!body.starts_with("##") || body.starts_with("###"));
 
         if paren_depth == 0 {
-            let current = *indent_stack.last().unwrap_or(&0);
-            if leading_spaces > current {
-                indent_stack.push(leading_spaces);
-            } else if leading_spaces < current {
-                while indent_stack.last().copied().unwrap_or(0) > leading_spaces {
-                    indent_stack.pop();
+            let level = if is_plain_comment {
+                indent_stack
+                    .iter()
+                    .rposition(|&spaces| spaces <= leading_spaces)
+                    .unwrap_or(0)
+            } else {
+                let current = *indent_stack.last().unwrap_or(&0);
+                if leading_spaces > current {
+                    indent_stack.push(leading_spaces);
+                } else if leading_spaces < current {
+                    while indent_stack.last().copied().unwrap_or(0) > leading_spaces {
+                        indent_stack.pop();
+                    }
                 }
-            }
-            let level = indent_stack.len().saturating_sub(1);
+                indent_stack.len().saturating_sub(1)
+            };
             out_lines.push(format!("{}{body}", "    ".repeat(level)));
         } else {
-            let level = indent_stack.len();
+            let next_depth = update_bracket_depth(paren_depth, body);
+            let level = if next_depth < paren_depth && body.starts_with([')', ']', '}']) {
+                indent_stack.len().saturating_sub(1)
+            } else {
+                indent_stack.len()
+            };
             out_lines.push(format!("{}{body}", "    ".repeat(level)));
+            paren_depth = next_depth;
+            continue;
         }
 
         paren_depth = update_bracket_depth(paren_depth, body);
@@ -77,6 +93,7 @@ pub fn format_source(source: &str) -> Result<String, String> {
 
 fn update_bracket_depth(mut depth: usize, line: &str) -> usize {
     let mut in_str = false;
+    let mut in_char = false;
     let mut chars = line.chars().peekable();
     while let Some(ch) = chars.next() {
         if in_str {
@@ -87,8 +104,17 @@ fn update_bracket_depth(mut depth: usize, line: &str) -> usize {
             }
             continue;
         }
+        if in_char {
+            if ch == '\\' {
+                chars.next();
+            } else if ch == '\'' {
+                in_char = false;
+            }
+            continue;
+        }
         match ch {
             '"' => in_str = true,
+            '\'' => in_char = true,
             '#' => break,
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
@@ -113,5 +139,30 @@ mod tests {
         );
         let twice = format_source(&once).expect("idempotent format ok");
         assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn preserves_block_indent_across_plain_comments_and_char_literals() {
+        let src = "\
+function demo(
+  x: Int32
+):
+# unindented note
+  let c = '('
+  if x > 0:
+    print(\"{} {}\", x, c)
+";
+        let formatted = format_source(src).expect("format ok");
+        let expected = "\
+function demo(
+    x: Int32
+):
+# unindented note
+    let c = '('
+    if x > 0:
+        print(\"{} {}\", x, c)
+";
+        assert_eq!(formatted, expected);
+        assert_eq!(format_source(&formatted).expect("idempotent"), formatted);
     }
 }
