@@ -1,10 +1,10 @@
-# SimpleRust Grammar (EBNF, v0.2.0)
+# SimpleRust Grammar (EBNF, v0.3.0)
 
-This document defines the exact grammar accepted by `simplerust-parser` in v0.2.0.
+This document defines the exact grammar accepted by `simplerust-parser` in v0.3.0.
 
 ```ebnf
 Program         ::= ((DocComment | Attribute)* Item | NEWLINE)* EOF ;
-Attribute       ::= "@" IDENT ("::" IDENT)* ("(" ... ")")? NEWLINE ;
+Attribute       ::= "@" IDENT (("." | "::") IDENT)* ("(" ... ")")? ;
 
 Item            ::= ImportStmt
                   | ModuleDecl
@@ -26,18 +26,19 @@ GenericParam    ::= "lifetime" IDENT
 
 FunctionDecl    ::= "public"? ("extern" STRING?)? "async"? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? ":" Block ;
 ParamList       ::= Param ("," Param)* ","? ;
-Param           ::= ("borrow" "mutable"?)? "self"
+Param           ::= "borrow" "mutable"? "self"
+                  | "mutable"? "self"
                   | "mutable"? IDENT ":" Type ;
 
 StructDecl      ::= "public"? "struct" IDENT GenericParams? ":" NEWLINE INDENT StructField+ DEDENT ;
-StructField     ::= DocComment? "public"? IDENT ":" Type NEWLINE ;
+StructField     ::= DocComment* "public"? IDENT ":" Type NEWLINE ;
 
 EnumDecl        ::= "public"? "enum" IDENT GenericParams? ":" NEWLINE INDENT EnumVariant+ DEDENT ;
-EnumVariant     ::= DocComment? IDENT ( "(" TypeList ")" | ":" NEWLINE INDENT StructField+ DEDENT )? NEWLINE ;
+EnumVariant     ::= DocComment* IDENT ( "(" TypeList ")" | ":" NEWLINE INDENT StructField+ DEDENT )? NEWLINE ;
 
 TraitDecl       ::= "public"? "trait" IDENT GenericParams? ":" NEWLINE INDENT (AssocTypeDecl | TraitMethod | "pass" | NEWLINE)+ DEDENT ;
 AssocTypeDecl   ::= "type" IDENT (":" Type ("+" Type)*)? NEWLINE ;
-TraitMethod     ::= DocComment? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? (":" Block | NEWLINE) ;
+TraitMethod     ::= DocComment* "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? (":" Block | NEWLINE) ;
 ImplDecl        ::= "implement" GenericParams? Type ("for" Type)? ":" NEWLINE INDENT ((DocComment | Attribute)* ("type" IDENT "=" Type NEWLINE | FunctionDecl) | NEWLINE)+ DEDENT ;
 
 Block           ::= NEWLINE INDENT Statement+ DEDENT ;
@@ -81,7 +82,8 @@ Pattern         ::= "_"
                   | "mutable" IDENT
                   | IDENT ( PathSuffix? "(" PatternList? ")" | PathSuffix )?
                   | "(" PatternList? ")"
-                  | "-"? PrimaryExprLiteral ;
+                  | "-"? (INT | FLOAT)
+                  | STRING | CHAR | "true" | "false" ;
 PathSuffix      ::= (("." | "::") IDENT)+ ;
 PatternList     ::= Pattern ("," Pattern)* ","? ;
 
@@ -107,5 +109,8 @@ PrimaryExpr     ::= INT | FLOAT | STRING | CHAR | "true" | "false"
 ClosureParams   ::= ClosureParam ("," ClosureParam)* ","? ;
 ClosureParam    ::= "mutable"? IDENT (":" Type)? ;
 ColonPath       ::= IDENT ("::" IDENT)* ;
-StructLit       ::= (ColonPath | IDENT "." UpperIdent) "{" (IDENT ":" Expr ("," IDENT ":" Expr)* ","?)? "}" ;
+StructLit       ::= (((IDENT "::")* UpperIdent) | ColonPath "." UpperIdent) "{" (IDENT ":" Expr ("," IDENT ":" Expr)* ","?)? "}" ;
+(* Note: UpperIdent is an IDENT starting with an ASCII uppercase letter.
+   Chained tuple indexing such as `pair.1.0` lexes `1.0` as FLOAT and is split
+   into nested TupleIndex nodes by the parser. *)
 ```

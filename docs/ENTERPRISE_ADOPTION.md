@@ -20,12 +20,12 @@ Two structural bottlenecks govern enterprise adoption of any alternative fronten
 
 | Pillar | What Enterprise Teams Require | How SimpleRust Delivers |
 |---|---|---|
-| **1. Zero Lock-In (One-Command Ejection)** | Guaranteed exit ramp back to upstream Rust/Cargo without rewrites | `simplerust eject` outputs idiomatic, compilable Rust + standard `Cargo.toml` |
-| **2. Non-Invasive PR Review Wedge** | Value on day one without rewriting existing `.rs` repos | `simplerust review` converts files or `git diff` pairs into readable `.sr` hunks |
-| **3. Bidirectional Fidelity** | Comments, docstrings, attributes, and formatting survive `Rust ↔ SimpleRust` | Spanned AST/trivia preservation & continuous round-trip CI verification |
-| **4. 100% Cargo & Macro Ecosystem Parity** | Real crates (`tokio`, `serde`, `axum`, `sqlx`) and procedural macros must work out of the box | Native Cargo bridge, workspace pass-through, `rust {}` escape blocks for unsupported edge macros |
-| **5. IDE, LSP & Debugger Parity** | Zero false warnings in JetBrains/VS Code, go-to-definition, hover, source-mapped breakpoints | TextMate bundles (`vscode-simplerust`, `jetbrains-simplerust`), stdio LSP, source-mapped `rustc` errors |
-| **6. Supply-Chain & Zero-Overhead Trust** | Zero runtime cost, no silent clones/heap allocations, minimal compiler attack surface | Zero external crates in the compiler (`std`-only), `#![forbid(unsafe_code)]`, verified `rustc -O` parity |
+| **1. Zero Lock-In (One-Command Ejection)** | Guaranteed exit ramp back to upstream Rust/Cargo without rewrites | **`v0.3.0`:** `simplerust eject` exports compilable standalone Rust + `Cargo.toml` (with `[workspace]`, `[dependencies]`, `[dev-dependencies]`, `[features]`, `[[bin]]`/`[lib]`, and non-`.sr` assets) |
+| **2. Non-Invasive PR Review Wedge** | Value on day one without rewriting existing `.rs` repos | **`v0.3.0`:** `simplerust review` converts `.rs` files or `<old.rs> <new.rs>` pairs into readable `.sr` hunks; **Planned (`v0.5.0`):** `--git <base>..<head>` PR patch streaming |
+| **3. Bidirectional Fidelity** | Comments, docstrings, attributes, and formatting survive `Rust ↔ SimpleRust` | **`v0.3.0`:** `##`/`///` docstrings, `@attr`/`#[...]`, and comments in `Rust -> SimpleRust`, verified by `reverse_roundtrip` CI tests; **Planned (`v0.5.0`):** Span-aware lossless CST & `#` comment retention in `eject` |
+| **4. 100% Cargo & Macro Ecosystem Parity** | Real crates (`tokio`, `serde`, `axum`, `sqlx`) and procedural macros must work out of the box | **`v0.3.0`:** `simplerust cargo-build` & `eject` manifest passthrough; **Planned (`v0.5.0`–`v0.6.0`):** Mixed `.rs`/`.sr` Cargo workspaces, native-Rust escape blocks (syntax TBD in ADR), and external crate / proc-macro parity |
+| **5. IDE, LSP & Debugger Parity** | Zero false warnings in JetBrains/VS Code, go-to-definition, hover, source-mapped breakpoints | **`v0.3.0`:** TextMate bundles (`vscode-simplerust`, `jetbrains-simplerust`), stdio LSP (diagnostics & formatting), line-level `rustc` error remapping; **Planned (`v0.7.0`–`v0.8.0`):** Hover, go-to-definition, and DWARF breakpoints |
+| **6. Supply-Chain & Zero-Overhead Trust** | Zero runtime cost, no silent clones/heap allocations, minimal compiler attack surface | **`v0.3.0`:** Zero external crates in the compiler (`std`-only), `#![forbid(unsafe_code)]`, verified `rustc -O` parity |
 
 ---
 
@@ -37,7 +37,7 @@ Two structural bottlenecks govern enterprise adoption of any alternative fronten
 - **Exit criterion:** Faster PR comprehension and review turnaround with zero build impact.
 
 ### Stage 2 — Hybrid Leaf Modules & Services (Month 1–2)
-- **Repo state:** New leaf services, CLI tools, or isolated modules authored in `.sr` alongside existing `.rs` workspaces via `simplerust cargo-build`.
+- **Repo state:** New leaf services, CLI tools, or isolated `.sr` packages built via `simplerust cargo-build` (and integrated into existing Cargo workspaces via `v0.5.0` workspace pass-through or `simplerust eject`).
 - **Safety net:** CI runs `simplerust eject <src> -o target/ejected && cargo check --manifest-path target/ejected/Cargo.toml` on every pull request to verify standalone Rust output compiles cleanly.
 - **IDE ergonomics:** Install `tooling/jetbrains-simplerust/simplerust.tmbundle` + LSP4IJ (`simplerust lsp`) or `tooling/vscode-simplerust/`.
 

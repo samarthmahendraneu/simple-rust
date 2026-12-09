@@ -21,9 +21,9 @@ Summary: **10 Supported** (52.6%), **7 Partial** (36.8%), **2 Not Started** (10.
 | 11 | Unsafe code | Supported | Explicit `unsafe:` block lowering to `unsafe { ... }` (never emitted automatically) | — |
 | 12 | FFI | Partial | `extern "C" function` declarations verified | `extern "C"` foreign import blocks pending |
 | 13 | Modules & visibility | Supported | `public`, `import`, multi-file `module` trees (`<name>.sr` / `<name>/mod.sr`) verified | — |
-| 14 | Attributes | Supported | `@derive(...)`, `@test`, `@cfg(...)`, `@allow(...)` lowering to `#[...]` | — |
+| 14 | Attributes | Supported | `@derive(...)`, `@test`, `@cfg(...)`, `@allow(...)` lowering to `#[...]` verified | — |
 | 15 | Declarative macros | Partial | `print`, `eprint`, `assert`, `panic` builtin lowering | User-defined `macro_rules!` & general `!` calls pending |
 | 16 | Procedural macros | Not Started | Cargo bridge supports `[dependencies]` passthrough | Proc-macro syntax adapter pending |
-| 17 | Conditional compilation | Partial | `@cfg(...)` attribute lowering supported | Multi-target `@cfg` test matrix pending |
+| 17 | Conditional compilation | Partial | `@cfg(...)` attribute lowering verified | Multi-target `@cfg` test matrix pending |
 | 18 | Const generics | Supported | `const N: USize`, `[T; N]`, `[val; N]`, `Type[T, 4]` verified | Arbitrary const expressions in type position pending |
-| 19 | Rust editions | Supported | Edition 2021 verified on `rustc 1.91.1` | Edition flag pass-through configurable |
+| 19 | Rust editions | Supported | Edition 2021 verified on `rustc 1.91.1`; `edition` configurable in `simplerust.toml` (`cargo-build`/`eject`) | Single-file CLI commands pin `--edition=2021` |

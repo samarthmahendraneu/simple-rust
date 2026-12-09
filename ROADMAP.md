@@ -43,7 +43,7 @@ Milestones advance strictly based on verified exit criteria, never elapsed time.
 - [x] Benchmark CLI (`simplerust benchmark`)
 - [ ] LSP go-to-definition / hover / completion & debugger integration
 
-## Phase 7 — Production Hardening *(Core Implemented — v0.2.0)*
+## Phase 7 — Production Hardening *(Core Implemented — v0.3.0)*
 - [x] GitHub Actions CI (`.github/workflows/ci.yml`), GitHub Pages documentation (`docs/`), security policy, and adversarial fuzzing (1,000+ inputs)
 - [x] Performance benchmarking (`BENCHMARKS.md`) and Independent Reviewer audit
 - [x] SemVer tags (`v0.1.0`–`v0.3.0`) and GitHub Releases
@@ -89,7 +89,7 @@ Eliminate vendor/syntax lock-in and guarantee 100% compatibility with upstream R
   - **Exit Criterion:** Raise `COMPATIBILITY.md` full-support score from 10/19 to `>= 15/19` with compile-fail + differential parity tests.
 - **v0.5.0 — Idiomatic Clean Ejection & Native-Rust Escape Hatches**
   - [ ] Preserve user comments, docstrings (`##` -> `///`), and idiomatic naming/layout during `simplerust eject` (zero compiler-generated boilerplate beyond necessary lint attributes)
-  - [ ] Native-Rust escape blocks (`rust:` / `@raw_rust`) and declarative/proc-macro pass-through (`serde`, `thiserror`, `clap`, `tokio::main`)
+  - [ ] Native-Rust escape blocks (syntax TBD in ADR, e.g. `rust:` / `@raw_rust`) and declarative/proc-macro pass-through (`serde`, `thiserror`, `clap`, `tokio::main`)
   - [ ] Multi-crate Cargo workspace pass-through (`[workspace]` members mixing `.rs` and `.sr` crates in one Cargo build graph)
   - **Exit Criterion:** Clean offline + online Cargo workspace builds mixing `.sr` and external crates, verified by CI `eject && cargo test`.
 - **v0.6.0 — Complete Rust 2021/2024 Feature Parity Target**

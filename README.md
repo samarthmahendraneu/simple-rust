@@ -77,7 +77,7 @@ bash scripts/verify.sh
 
 | Command | Purpose |
 |---|---|
-| `simplerust run <file.sr> [--release]` | Transpile, compile via `rustc`, and run |
+| `simplerust run <file.sr> [--release] [-- <args>...]` | Transpile, compile via `rustc`, and run |
 | `simplerust build <file.sr> [-o <out>] [--release]` | Compile native executable |
 | `simplerust check <file.sr>` | Type-check & borrow-check with `.sr` line remapping |
 | `simplerust test <file.sr>` | Compile & run `@test` functions via `rustc --test` |
