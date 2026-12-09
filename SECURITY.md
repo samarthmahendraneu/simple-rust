@@ -6,7 +6,7 @@
 2. **Zero External Dependencies:** All 7 workspace crates depend exclusively on the Rust standard library (`std`), eliminating third-party crate supply-chain risks.
 3. **Adversarial Input Resilience:**
    - **Lexer:** Leading tabs (`\t`) and NUL bytes (`\0`) are rejected cleanly with diagnostics (`E0001`, `E0005`). Indentation nesting is capped at 128 levels (`E0002`).
-   - **Parser:** Recursive descent and Pratt parsing enforce an explicit nesting/recursion depth cap (`MAX_DEPTH = 96`, `E0100`) so deeply nested parentheses, unary chains, brackets, or blocks cannot trigger stack overflow or process crashes.
+   - **Parser:** Recursive descent and Pratt parsing enforce an explicit nesting/recursion depth cap (`MAX_DEPTH = 64`, `E0100`) so deeply nested parentheses, unary chains, brackets, or blocks cannot trigger stack overflow or process crashes.
    - **Fuzz Verified:** Tested against deep nesting, invalid UTF-8 boundaries, and 1,000+ deterministic malformed inputs with zero panics.
 
 ## 2. Filesystem & Process Security

@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::HashSet;
 
 use simplerust_ast::*;
@@ -45,7 +46,7 @@ struct Generator {
     line_spans: Vec<Span>,
     indent: usize,
     path_roots: HashSet<String>,
-    locals: Vec<HashSet<String>>,
+    locals: RefCell<Vec<HashSet<String>>>,
 }
 
 impl Generator {
@@ -96,25 +97,25 @@ impl Generator {
             line_spans: Vec::new(),
             indent: 0,
             path_roots,
-            locals: Vec::new(),
+            locals: RefCell::new(Vec::new()),
         }
     }
 
-    fn push_scope(&mut self) {
-        self.locals.push(HashSet::new());
+    fn push_scope(&self) {
+        self.locals.borrow_mut().push(HashSet::new());
     }
 
-    fn pop_scope(&mut self) {
-        self.locals.pop();
+    fn pop_scope(&self) {
+        self.locals.borrow_mut().pop();
     }
 
-    fn bind_local(&mut self, name: &str) {
-        if let Some(top) = self.locals.last_mut() {
+    fn bind_local(&self, name: &str) {
+        if let Some(top) = self.locals.borrow_mut().last_mut() {
             top.insert(name.to_string());
         }
     }
 
-    fn bind_pattern(&mut self, pat: &Pattern) {
+    fn bind_pattern(&self, pat: &Pattern) {
         match &pat.kind {
             PatternKind::Ident { name, .. } => self.bind_local(name),
             PatternKind::Tuple(items) => {
@@ -132,7 +133,10 @@ impl Generator {
     }
 
     fn is_shadowed(&self, name: &str) -> bool {
-        self.locals.iter().any(|scope| scope.contains(name))
+        self.locals
+            .borrow()
+            .iter()
+            .any(|scope| scope.contains(name))
     }
 
     fn is_path_root(&self, name: &str) -> bool {
@@ -779,6 +783,28 @@ impl Generator {
                     .collect();
                 format!("{p} {{ {} }}", f_strs.join(", "))
             }
+            ExprKind::Closure {
+                is_move,
+                params,
+                body,
+            } => {
+                self.push_scope();
+                let p_strs: Vec<String> = params
+                    .iter()
+                    .map(|p| {
+                        self.bind_local(&p.name);
+                        let m = if p.is_mutable { "mut " } else { "" };
+                        match &p.ty {
+                            Some(t) => format!("{m}{}: {}", p.name, self.format_type(t)),
+                            None => format!("{m}{}", p.name),
+                        }
+                    })
+                    .collect();
+                let mv = if *is_move { "move " } else { "" };
+                let body_str = self.format_expr(body);
+                self.pop_scope();
+                format!("{mv}|{}| {body_str}", p_strs.join(", "))
+            }
             ExprKind::Group(inner) => format!("({})", self.format_expr(inner)),
         }
     }
@@ -838,6 +864,14 @@ impl Generator {
                 };
                 let mut_kw = if *is_mutable { "mut " } else { "" };
                 format!("&{lt}{mut_kw}{}", self.format_type(inner))
+            }
+            TypeKind::FnTrait { name, params, ret } => {
+                let ps: Vec<String> = params.iter().map(|p| self.format_type(p)).collect();
+                let r = match ret {
+                    Some(rt) => format!(" -> {}", self.format_type(rt)),
+                    None => String::new(),
+                };
+                format!("{name}({}){r}", ps.join(", "))
             }
             TypeKind::Named {
                 path,

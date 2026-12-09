@@ -1,0 +1,8 @@
+function apply_twice(x: Int32, f: borrow dynamic Fn(Int32) -> Int32) -> Int32:
+    return f(f(x))
+
+public function main():
+    let base = 3
+    let inc = move lambda(n: Int32) => n + base
+    let doubled: Vector[Int32] = [1, 2, 3].into_iter().map(lambda(v) => v * 10).collect()
+    print("{} {} {}", apply_twice(4, borrow inc), doubled[0], doubled[2])

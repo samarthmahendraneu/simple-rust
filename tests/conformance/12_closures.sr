@@ -1,0 +1,8 @@
+public function main():
+    let nums = [1, 2, 3, 4, 5]
+    let doubled_sum: Int32 = nums.iter().map(lambda(x) => x * 2).sum()
+    let add = lambda(a: Int32, b: Int32) => a + b
+    let offset = 10
+    let shifted = move lambda(n: Int32) => n + offset
+    let zero_arg = lambda() => 7
+    print("{} {} {} {}", doubled_sum, add(3, 4), shifted(5), zero_arg())

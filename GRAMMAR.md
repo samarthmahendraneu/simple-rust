@@ -93,10 +93,13 @@ GenericCallSuffix ::= "[" TypeList "]" "(" ArgList? ")" ;
 ArgList         ::= Expr ("," Expr)* ","? ;
 
 PrimaryExpr     ::= INT | FLOAT | STRING | CHAR | "true" | "false"
+                  | "move"? "lambda" "(" ClosureParams? ")" "=>" Expr
                   | "(" (Expr ("," Expr)* ","?)? ")"
                   | "[" (Expr ";" Expr | ArgList?) "]"
                   | StructLit
                   | ColonPath ;
+ClosureParams   ::= ClosureParam ("," ClosureParam)* ","? ;
+ClosureParam    ::= "mutable"? IDENT (":" Type)? ;
 ColonPath       ::= IDENT ("::" IDENT)* ;
 StructLit       ::= (ColonPath | IDENT "." UpperIdent) "{" (IDENT ":" Expr ("," IDENT ":" Expr)* ","?)? "}" ;
 ```

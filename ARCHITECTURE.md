@@ -43,7 +43,7 @@ Every crate enforces `#![forbid(unsafe_code)]` via `[workspace.lints.rust]` and 
 
 ## 4. Security & Reliability Invariants
 
-- **Stack Safety:** Lexer indentation stack depth is bounded at 128 levels; parser nesting depth (`parse_expr`, `parse_unary_expr`, `parse_type`, `parse_block`, `parse_pattern`) is bounded at 96 levels (`E0100`).
+- **Stack Safety:** Lexer indentation stack depth is bounded at 128 levels; parser nesting depth (`parse_expr`, `parse_unary_expr`, `parse_type`, `parse_block`, `parse_pattern`) is bounded at 64 levels (`E0100`).
 - **Temp File Hygiene:** `simplerust check` and `simplerust run` use PID + atomic-counter unique paths inside `std::env::temp_dir()` cleaned up on drop.
 - **Path Traversal Guard:** `simplerust new <name>` accepts only `[A-Za-z0-9_-]` project names.
 - **Memory Safety:** `#![forbid(unsafe_code)]` across the entire compiler workspace.

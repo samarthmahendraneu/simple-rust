@@ -32,6 +32,7 @@ This specification defines the currently implemented syntax and exact Rust lower
 | `trait` | `trait` | Trait definition block (associated types, required and default methods) |
 | `type` | `type` | Associated type declaration (`trait`) or binding (`implement`) |
 | `dynamic` | `dyn` | Dynamic trait object prefix (`dynamic Trait` -> `dyn Trait`) |
+| `lambda` / `move lambda` | `\|...\|` / `move \|...\|` | Closure expression (`lambda(x) => x + 1`) |
 | `import` | `use` | Module/item import |
 | `module` | `mod` | Submodule declaration (resolves `<name>.sr` or `<name>/mod.sr`) |
 | `as` | `as` | Import aliasing or type cast |

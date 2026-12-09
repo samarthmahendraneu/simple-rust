@@ -175,6 +175,11 @@ pub enum TypeKind {
         args: Vec<Type>,
         assoc_args: Vec<(String, Type)>,
     },
+    FnTrait {
+        name: String,
+        params: Vec<Type>,
+        ret: Option<Box<Type>>,
+    },
     Borrow {
         lifetime: Option<String>,
         is_mutable: bool,
@@ -335,7 +340,20 @@ pub enum ExprKind {
         path: Vec<String>,
         fields: Vec<(String, Expr)>,
     },
+    Closure {
+        is_move: bool,
+        params: Vec<ClosureParam>,
+        body: Box<Expr>,
+    },
     Group(Box<Expr>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosureParam {
+    pub is_mutable: bool,
+    pub name: String,
+    pub ty: Option<Type>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

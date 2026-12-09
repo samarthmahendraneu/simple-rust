@@ -2,7 +2,7 @@ use simplerust_ast::*;
 use simplerust_diagnostics::{Diagnostic, Span};
 use simplerust_lexer::{Token, TokenKind};
 
-const MAX_DEPTH: usize = 96;
+const MAX_DEPTH: usize = 64;
 
 static EOF_TOKEN: Token = Token {
     kind: TokenKind::Eof,
@@ -1279,6 +1279,32 @@ impl<'a> Parser<'a> {
         }
 
         let (first, mut end) = self.expect_ident("expected type name")?;
+        if matches!(first.as_str(), "Fn" | "FnMut" | "FnOnce") && self.eat(&TokenKind::LParen) {
+            let mut params = Vec::new();
+            while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                params.push(self.parse_type()?);
+                if !self.eat(&TokenKind::Comma) {
+                    break;
+                }
+            }
+            let close = self.expect(&TokenKind::RParen, "expected ')' after Fn parameter types")?;
+            end = close.span;
+            let ret = if self.eat(&TokenKind::Arrow) {
+                let r = self.parse_type()?;
+                end = r.span;
+                Some(Box::new(r))
+            } else {
+                None
+            };
+            return Some(Type {
+                kind: TypeKind::FnTrait {
+                    name: first,
+                    params,
+                    ret,
+                },
+                span: start.merge(end),
+            });
+        }
         let mut path = vec![first];
         while self.eat(&TokenKind::Dot) || self.eat(&TokenKind::DoubleColon) {
             let (seg, s_span) = self.expect_ident("expected type path segment")?;
@@ -1795,6 +1821,49 @@ impl<'a> Parser<'a> {
     fn parse_primary(&mut self) -> Option<Expr> {
         let tok = self.peek().clone();
         match tok.kind {
+            TokenKind::Move | TokenKind::Lambda => {
+                let is_move = self.eat(&TokenKind::Move);
+                if is_move {
+                    self.expect(&TokenKind::Lambda, "expected 'lambda' after 'move'")?;
+                } else {
+                    self.advance(); // 'lambda'
+                }
+                self.expect(&TokenKind::LParen, "expected '(' after 'lambda'")?;
+                let mut params = Vec::new();
+                while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+                    let p_start = self.peek().span;
+                    let is_mutable = self.eat(&TokenKind::Mutable);
+                    let (name, mut p_end) = self.expect_ident("expected closure parameter name")?;
+                    let ty = if self.eat(&TokenKind::Colon) {
+                        let t = self.parse_type()?;
+                        p_end = t.span;
+                        Some(t)
+                    } else {
+                        None
+                    };
+                    params.push(ClosureParam {
+                        is_mutable,
+                        name,
+                        ty,
+                        span: p_start.merge(p_end),
+                    });
+                    if !self.eat(&TokenKind::Comma) {
+                        break;
+                    }
+                }
+                self.expect(&TokenKind::RParen, "expected ')' after closure parameters")?;
+                self.expect(&TokenKind::FatArrow, "expected '=>' before closure body")?;
+                let body = self.parse_expr()?;
+                let span = tok.span.merge(body.span);
+                Some(Expr {
+                    kind: ExprKind::Closure {
+                        is_move,
+                        params,
+                        body: Box::new(body),
+                    },
+                    span,
+                })
+            }
             TokenKind::IntLit(v) => {
                 self.advance();
                 Some(Expr {
