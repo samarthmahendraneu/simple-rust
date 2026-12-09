@@ -1,0 +1,10 @@
+struct Boxed:
+    val: Int32
+
+implement Boxed:
+    function bad_inc(borrow self):
+        self.val += 1
+
+public function main():
+    let b = Boxed { val: 1 }
+    b.bad_inc()

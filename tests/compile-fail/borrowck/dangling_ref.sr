@@ -1,0 +1,6 @@
+function bad_ref() -> borrow Int32:
+    let x = 10
+    return borrow x
+
+public function main():
+    let _r = bad_ref()

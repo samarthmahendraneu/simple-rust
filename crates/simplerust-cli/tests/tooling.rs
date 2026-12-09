@@ -166,9 +166,12 @@ fn eject_project_exports_standalone_compilable_rust_crate() {
 
     let report = eject_project(&proj, &out_dir, true).expect("eject_project");
     assert_eq!(report.transpiled, 1);
+    assert!(report.formatted_with_rustfmt);
+    assert_eq!(report.files.len(), 1);
 
     let cargo_toml = std::fs::read_to_string(out_dir.join("Cargo.toml")).expect("Cargo.toml");
     assert!(cargo_toml.contains("name = \"demo_service\""));
+    assert!(cargo_toml.contains("[workspace]"));
     assert!(!cargo_toml.contains("simplerust"));
 
     let main_rs_path = out_dir.join("src").join("main.rs");
@@ -188,4 +191,206 @@ fn eject_project_exports_standalone_compilable_rust_crate() {
         "rustc failed: {}",
         String::from_utf8_lossy(&compile.stderr)
     );
+    let run_out = Command::new(&bin_out.path)
+        .output()
+        .expect("exec ejected binary");
+    assert!(run_out.status.success());
+    assert!(String::from_utf8_lossy(&run_out.stdout).contains("Hello from SimpleRust!"));
+}
+
+#[test]
+fn eject_multi_file_project_passes_cargo_check_and_build_offline() {
+    let work = TempDir::new("eject_multi").expect("temp work");
+    let proj = work.path.join("multi_mod");
+    let src_dir = proj.join("src");
+    let nested_dir = src_dir.join("nested");
+    std::fs::create_dir_all(&nested_dir).expect("mkdir src/nested");
+
+    let fixtures = workspace_root().join("tests/fixtures/modules");
+    std::fs::copy(fixtures.join("main.sr"), src_dir.join("main.sr")).expect("copy main.sr");
+    std::fs::copy(fixtures.join("math.sr"), src_dir.join("math.sr")).expect("copy math.sr");
+    std::fs::copy(fixtures.join("nested/mod.sr"), nested_dir.join("mod.sr"))
+        .expect("copy nested/mod.sr");
+
+    std::fs::write(
+        proj.join("simplerust.toml"),
+        "[package]\nname = \"multi_mod\"\nversion = \"0.3.0\"\nedition = \"2021\"\n\n[dependencies]\n\n[dev-dependencies]\n\n[features]\ndefault = []\n",
+    )
+    .expect("write simplerust.toml");
+
+    let out_dir = work.path.join("ejected_multi");
+    let report = eject_project(&proj, &out_dir, true).expect("eject multi-file");
+    assert_eq!(report.transpiled, 3);
+    assert!(report.formatted_with_rustfmt);
+
+    let manifest = out_dir.join("Cargo.toml");
+    let manifest_txt = std::fs::read_to_string(&manifest).expect("read Cargo.toml");
+    assert!(manifest_txt.contains("version = \"0.3.0\""));
+    assert!(manifest_txt.contains("[features]"));
+    assert!(out_dir.join("src/math.rs").is_file());
+    assert!(out_dir.join("src/nested/mod.rs").is_file());
+
+    let check = Command::new("cargo")
+        .arg("check")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .output()
+        .expect("cargo check ejected");
+    assert!(
+        check.status.success(),
+        "cargo check failed: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+
+    let build = Command::new("cargo")
+        .arg("build")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(&manifest)
+        .output()
+        .expect("cargo build ejected");
+    assert!(
+        build.status.success(),
+        "cargo build failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let exe_name = if std::env::consts::EXE_EXTENSION.is_empty() {
+        "multi_mod".to_string()
+    } else {
+        format!("multi_mod.{}", std::env::consts::EXE_EXTENSION)
+    };
+    let bin = out_dir.join("target/debug").join(exe_name);
+    let run = Command::new(&bin).output().expect("run ejected cargo bin");
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "42 21\n");
+}
+
+#[test]
+fn lsp_handles_jsonrpc_errors_incremental_edits_and_utf16_ranges() {
+    let mut input = Vec::new();
+    let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+    let bad_json = "{not valid json";
+    let unknown_req = r#"{"jsonrpc":"2.0","id":9,"method":"textDocument/hover","params":{}}"#;
+    let did_open = r#"{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///u.sr","text":"function main():\n  print(\"🚀\")\n"}}}"#;
+    let did_change_inc = r#"{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file:///u.sr"},"contentChanges":[{"range":{"start":{"line":1,"character":9},"end":{"line":1,"character":11}},"text":"hi"}]}}"#;
+    let fmt = r#"{"jsonrpc":"2.0","id":2,"method":"textDocument/formatting","params":{"textDocument":{"uri":"file:///u.sr"}}}"#;
+    let shutdown = r#"{"jsonrpc":"2.0","id":3,"method":"shutdown"}"#;
+    let exit = r#"{"jsonrpc":"2.0","method":"exit"}"#;
+
+    for msg in [
+        init,
+        bad_json,
+        unknown_req,
+        did_open,
+        did_change_inc,
+        fmt,
+        shutdown,
+        exit,
+    ] {
+        write_lsp_frame(&mut input, msg).expect("write frame");
+    }
+
+    let mut reader = BufReader::new(Cursor::new(input));
+    let mut output = Vec::new();
+    handle_lsp_io(&mut reader, &mut output).expect("handle_lsp_io");
+
+    let mut out_reader = BufReader::new(Cursor::new(output));
+    let mut frames = Vec::new();
+    while let Some(frame) = read_lsp_frame(&mut out_reader).expect("read frame") {
+        frames.push(frame);
+    }
+
+    assert_eq!(frames.len(), 7);
+    assert!(frames[1].contains("-32700"));
+    assert!(frames[2].contains("-32601") && frames[2].contains("\"id\":9"));
+    assert!(frames[3].contains("\"diagnostics\":[]"));
+    assert!(frames[4].contains("\"diagnostics\":[]"));
+    // End of `"function main():\n  print(\"hi\")\n"` is line 2, char 0 (not line 3 past EOF).
+    assert!(frames[5].contains("\"end\":{\"line\":2,\"character\":0}"));
+    assert!(frames[5].contains("    print(\\\"hi\\\")"));
+    assert!(frames[6].contains("\"id\":3"));
+}
+
+#[test]
+fn cli_binary_validates_flags_format_review_and_eject() {
+    let bin = env!("CARGO_BIN_EXE_simplerust");
+
+    let work = TempDir::new("cli_smoke").expect("temp dir");
+    let sr_path = work.path.join("sample.sr");
+    std::fs::write(&sr_path, "public function main():\n  print(\"hi\")\n").expect("write sr");
+
+    let fmt_fail = Command::new(bin)
+        .args(["format", "--check"])
+        .arg(&sr_path)
+        .output()
+        .expect("run format --check");
+    assert!(!fmt_fail.status.success());
+
+    let bad_runs = Command::new(bin)
+        .args([
+            "benchmark",
+            workspace_root()
+                .join("tests/differential/hello.sr")
+                .to_str()
+                .expect("utf8"),
+            workspace_root()
+                .join("tests/differential/hello.rs")
+                .to_str()
+                .expect("utf8"),
+            "--runs",
+            "0",
+        ])
+        .output()
+        .expect("run benchmark --runs 0");
+    assert!(!bad_runs.status.success());
+
+    let proj = new_project(&work.path, "cli_app").expect("new_project");
+    let ejected = work.path.join("ejected_cli");
+    let eject_out = Command::new(bin)
+        .arg("eject")
+        .arg(&proj)
+        .arg("-o")
+        .arg(&ejected)
+        .arg("--no-fmt")
+        .output()
+        .expect("run cli eject");
+    assert!(eject_out.status.success());
+    assert!(ejected.join("Cargo.toml").is_file());
+    assert!(ejected.join("src/main.rs").is_file());
+}
+
+#[test]
+fn editor_bundles_and_grammars_are_valid_and_synced() {
+    let root = workspace_root();
+    let vscode_pkg = std::fs::read_to_string(root.join("tooling/vscode-simplerust/package.json"))
+        .expect("vscode package.json");
+    let vscode_tm = std::fs::read_to_string(
+        root.join("tooling/vscode-simplerust/syntaxes/simplerust.tmLanguage.json"),
+    )
+    .expect("vscode tmLanguage");
+    let jb_tm = std::fs::read_to_string(root.join(
+        "tooling/jetbrains-simplerust/simplerust.tmbundle/Syntaxes/SimpleRust.tmLanguage.json",
+    ))
+    .expect("jetbrains tmLanguage");
+    let jb_plist = std::fs::read_to_string(
+        root.join("tooling/jetbrains-simplerust/simplerust.tmbundle/info.plist"),
+    )
+    .expect("jetbrains info.plist");
+    let jb_prefs = std::fs::read_to_string(root.join(
+        "tooling/jetbrains-simplerust/simplerust.tmbundle/Preferences/Comments.tmPreferences",
+    ))
+    .expect("jetbrains Comments.tmPreferences");
+
+    assert!(vscode_pkg.contains("\"version\": \"0.3.0\""));
+    for tm in [&vscode_tm, &jb_tm] {
+        assert!(tm.contains("\"scopeName\": \"source.simplerust\""));
+        assert!(tm.contains("variable.language.self.simplerust"));
+        assert!(tm.contains("string.quoted.single.simplerust"));
+        assert!(tm.contains("BTreeMap"));
+    }
+    assert!(jb_tm.contains("\"fileTypes\": [\"sr\"]"));
+    assert!(jb_plist.contains("<plist") && jb_plist.contains("</plist>"));
+    assert!(jb_prefs.contains("TM_COMMENT_START") && jb_prefs.contains("# "));
 }

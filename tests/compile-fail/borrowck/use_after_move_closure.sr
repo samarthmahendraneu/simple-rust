@@ -1,0 +1,5 @@
+public function main():
+    let s = String.from("owned")
+    let c = move lambda() => s.len()
+    let n = c()
+    print("{} {}", s, n)

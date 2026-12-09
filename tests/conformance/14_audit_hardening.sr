@@ -1,0 +1,22 @@
+@allow(dead_code)
+struct Tracker:
+    count: Int32
+
+implement Tracker:
+    function new() -> Self:
+        return Tracker { count: 0 }
+
+    function add_owned(mutable self, delta: Int32) -> Int32:
+        self.count += delta
+        return self.count
+
+@cfg(all())
+public function main():
+    let t = Tracker.new()
+    let total = t.add_owned(7)
+    let bang: Char = '!'
+    let (v,) = (42,)
+    let fns = [lambda(x: Int32) => x + 1]
+    let mapped = fns[0](9)
+    let eq_ranges = 0..3 == 0..3
+    print("{} {} {} {} {}", total, bang, v, mapped, eq_ranges)

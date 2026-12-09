@@ -1,0 +1,6 @@
+public function main():
+    let mutable s = String.from("hello")
+    let r_shared = borrow s
+    let r_mut = borrow mutable s
+    r_mut.push_str(" world")
+    print("{}", r_shared)
