@@ -19,6 +19,7 @@ pub enum ItemKind {
     Function(FunctionDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
+    Trait(TraitDecl),
     Impl(ImplDecl),
 }
 
@@ -124,10 +125,39 @@ pub enum EnumVariantKind {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct TraitDecl {
+    pub is_public: bool,
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub assoc_types: Vec<AssocTypeDecl>,
+    pub methods: Vec<TraitMethod>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssocTypeDecl {
+    pub name: String,
+    pub bounds: Vec<Type>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitMethod {
+    pub doc_comments: Vec<String>,
+    pub name: String,
+    pub generics: Vec<GenericParam>,
+    pub params: Vec<Param>,
+    pub return_type: Option<Type>,
+    pub body: Option<Vec<Stmt>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ImplDecl {
     pub generics: Vec<GenericParam>,
     pub target: Type,
     pub trait_ty: Option<Type>,
+    pub assoc_types: Vec<(String, Type, Span)>,
     pub methods: Vec<Item>,
     pub span: Span,
 }
@@ -143,12 +173,14 @@ pub enum TypeKind {
     Named {
         path: Vec<String>,
         args: Vec<Type>,
+        assoc_args: Vec<(String, Type)>,
     },
     Borrow {
         lifetime: Option<String>,
         is_mutable: bool,
         inner: Box<Type>,
     },
+    Dynamic(Box<Type>),
     Tuple(Vec<Type>),
     Slice(Box<Type>),
     Array {

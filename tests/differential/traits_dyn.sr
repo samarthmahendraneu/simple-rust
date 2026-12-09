@@ -1,0 +1,19 @@
+trait Computable:
+    type Value
+    function compute(borrow self) -> Self.Value
+
+struct Pair:
+    a: Int32
+    b: Int32
+
+implement Computable for Pair:
+    type Value = Int32
+    function compute(borrow self) -> Int32:
+        return self.a + self.b
+
+function eval_dyn(item: borrow dynamic Computable[Value = Int32]) -> Int32:
+    return item.compute()
+
+public function main():
+    let p = Pair { a: 19, b: 23 }
+    print("{}", eval_dyn(borrow p))

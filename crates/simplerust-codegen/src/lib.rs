@@ -84,6 +84,9 @@ impl Generator {
                 ItemKind::Enum(e) => {
                     path_roots.insert(e.name.clone());
                 }
+                ItemKind::Trait(t) => {
+                    path_roots.insert(t.name.clone());
+                }
                 ItemKind::Function(_) | ItemKind::Impl(_) => {}
             }
         }
@@ -224,6 +227,7 @@ impl Generator {
             ItemKind::Function(func) => self.emit_function(func),
             ItemKind::Struct(st) => self.emit_struct(st),
             ItemKind::Enum(en) => self.emit_enum(en),
+            ItemKind::Trait(tr) => self.emit_trait(tr),
             ItemKind::Impl(im) => self.emit_impl(im),
         }
     }
@@ -352,6 +356,90 @@ impl Generator {
         self.push_line("}", en.span);
     }
 
+    fn emit_trait(&mut self, tr: &TraitDecl) {
+        let vis = if tr.is_public { "pub " } else { "" };
+        let gen = self.emit_generics(&tr.generics);
+        self.push_line(&format!("{vis}trait {}{gen} {{", tr.name), tr.span);
+        self.indent += 1;
+        for assoc in &tr.assoc_types {
+            let bounds = if assoc.bounds.is_empty() {
+                String::new()
+            } else {
+                let b: Vec<String> = assoc.bounds.iter().map(|t| self.format_type(t)).collect();
+                format!(": {}", b.join(" + "))
+            };
+            self.push_line(&format!("type {}{bounds};", assoc.name), assoc.span);
+        }
+        for (idx, method) in tr.methods.iter().enumerate() {
+            if idx > 0 || !tr.assoc_types.is_empty() {
+                self.push_line("", method.span);
+            }
+            self.emit_doc_comments(&method.doc_comments, method.span);
+            self.push_scope();
+            let mgen = self.emit_generics(&method.generics);
+            let params = self.format_params(&method.params);
+            let ret = match &method.return_type {
+                Some(ty) => format!(" -> {}", self.format_type(ty)),
+                None => String::new(),
+            };
+            match &method.body {
+                Some(body) => {
+                    self.push_line(
+                        &format!("fn {}{mgen}({params}){ret} {{", method.name),
+                        method.span,
+                    );
+                    self.indent += 1;
+                    for s in body {
+                        self.emit_stmt(s);
+                    }
+                    self.indent -= 1;
+                    self.push_line("}", method.span);
+                }
+                None => {
+                    self.push_line(
+                        &format!("fn {}{mgen}({params}){ret};", method.name),
+                        method.span,
+                    );
+                }
+            }
+            self.pop_scope();
+        }
+        self.indent -= 1;
+        self.push_line("}", tr.span);
+    }
+
+    fn format_params(&mut self, params: &[Param]) -> String {
+        params
+            .iter()
+            .map(|p| match p {
+                Param::SelfParam {
+                    is_borrow,
+                    is_mutable,
+                    ..
+                } => {
+                    self.bind_local("self");
+                    match (*is_borrow, *is_mutable) {
+                        (true, true) => "&mut self".to_string(),
+                        (true, false) => "&self".to_string(),
+                        (false, true) => "mut self".to_string(),
+                        (false, false) => "self".to_string(),
+                    }
+                }
+                Param::Typed {
+                    is_mutable,
+                    name,
+                    ty,
+                    ..
+                } => {
+                    self.bind_local(name);
+                    let m = if *is_mutable { "mut " } else { "" };
+                    format!("{m}{name}: {}", self.format_type(ty))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     fn emit_impl(&mut self, im: &ImplDecl) {
         let gen = self.emit_generics(&im.generics);
         let target = self.format_type(&im.target);
@@ -361,6 +449,12 @@ impl Generator {
         };
         self.push_line(&header, im.span);
         self.indent += 1;
+        for (name, ty, span) in &im.assoc_types {
+            self.push_line(&format!("type {name} = {};", self.format_type(ty)), *span);
+        }
+        if !im.assoc_types.is_empty() && !im.methods.is_empty() {
+            self.push_line("", im.span);
+        }
         for (idx, method) in im.methods.iter().enumerate() {
             self.emit_item(method);
             if idx + 1 < im.methods.len() {
@@ -732,6 +826,7 @@ impl Generator {
                     format!("({})", parts.join(", "))
                 }
             }
+            TypeKind::Dynamic(inner) => format!("dyn {}", self.format_type(inner)),
             TypeKind::Borrow {
                 lifetime,
                 is_mutable,
@@ -744,17 +839,25 @@ impl Generator {
                 let mut_kw = if *is_mutable { "mut " } else { "" };
                 format!("&{lt}{mut_kw}{}", self.format_type(inner))
             }
-            TypeKind::Named { path, args } => {
+            TypeKind::Named {
+                path,
+                args,
+                assoc_args,
+            } => {
                 let mapped_path = if path.len() == 1 {
                     map_type_name(&path[0]).to_string()
                 } else {
                     path.join("::")
                 };
-                if args.is_empty() {
+                if args.is_empty() && assoc_args.is_empty() {
                     mapped_path
                 } else {
-                    let a: Vec<String> = args.iter().map(|t| self.format_type(t)).collect();
-                    format!("{mapped_path}<{}>", a.join(", "))
+                    let mut all_args: Vec<String> =
+                        args.iter().map(|t| self.format_type(t)).collect();
+                    for (name, ty) in assoc_args {
+                        all_args.push(format!("{name} = {}", self.format_type(ty)));
+                    }
+                    format!("{mapped_path}<{}>", all_args.join(", "))
                 }
             }
         }

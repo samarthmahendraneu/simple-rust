@@ -1,0 +1,45 @@
+trait Summarizer:
+    type Output
+    function summarize(borrow self) -> Self.Output
+    function tag(borrow self) -> borrow lifetime static str:
+        return "summary"
+
+struct Article:
+    words: Int32
+
+implement Summarizer for Article:
+    type Output = Int32
+    function summarize(borrow self) -> Int32:
+        return self.words
+
+trait Drawable:
+    function score(borrow self) -> Int32
+
+struct Circle:
+    r: Int32
+
+struct Square:
+    s: Int32
+
+implement Drawable for Circle:
+    function score(borrow self) -> Int32:
+        return self.r * 3
+
+implement Drawable for Square:
+    function score(borrow self) -> Int32:
+        return self.s * self.s
+
+function total_score(items: borrow Vector[borrow dynamic Drawable]) -> Int32:
+    let mutable total = 0
+    for item in items:
+        total += item.score()
+    return total
+
+public function main():
+    let a = Article { words: 250 }
+    let c = Circle { r: 4 }
+    let sq = Square { s: 5 }
+    let mutable list = Vector[borrow dynamic Drawable]()
+    list.push(borrow c)
+    list.push(borrow sq)
+    print("{} {} {}", a.tag(), a.summarize(), total_score(borrow list))

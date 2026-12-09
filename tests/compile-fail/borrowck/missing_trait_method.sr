@@ -1,0 +1,13 @@
+trait Greeter:
+    function greet(borrow self) -> Int32
+
+struct Person:
+    id: Int32
+
+implement Greeter for Person:
+    function wrong_name(borrow self) -> Int32:
+        return self.id
+
+public function main():
+    let p = Person { id: 1 }
+    print("{}", p.id)

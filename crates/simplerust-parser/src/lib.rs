@@ -248,11 +248,20 @@ impl<'a> Parser<'a> {
                             span,
                         })
                     }
+                    TokenKind::Trait => {
+                        let decl = self.parse_trait(true, start)?;
+                        let span = decl.span;
+                        Some(Item {
+                            doc_comments,
+                            kind: ItemKind::Trait(decl),
+                            span,
+                        })
+                    }
                     _ => {
                         let span = self.peek().span;
                         self.diagnostics.push(Diagnostic::error(
                             "E0103",
-                            "expected 'function', 'struct', 'enum', or 'module' after 'public'",
+                            "expected 'function', 'struct', 'enum', 'trait', or 'module' after 'public'",
                             span,
                         ));
                         None
@@ -283,6 +292,15 @@ impl<'a> Parser<'a> {
                 Some(Item {
                     doc_comments,
                     kind: ItemKind::Enum(decl),
+                    span,
+                })
+            }
+            TokenKind::Trait => {
+                let decl = self.parse_trait(false, start)?;
+                let span = decl.span;
+                Some(Item {
+                    doc_comments,
+                    kind: ItemKind::Trait(decl),
                     span,
                 })
             }
@@ -649,6 +667,132 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn parse_trait(&mut self, is_public: bool, start: Span) -> Option<TraitDecl> {
+        self.advance(); // 'trait'
+        let (name, _) = self.expect_ident("expected trait name")?;
+        let generics = self.parse_generic_params()?;
+        self.expect(&TokenKind::Colon, "expected ':' after trait header")?;
+        self.expect_newline_or_eof();
+        self.expect(&TokenKind::Indent, "expected indented trait body")?;
+
+        let mut assoc_types = Vec::new();
+        let mut methods = Vec::new();
+        let mut end = start;
+        loop {
+            let before = self.pos;
+            let docs = self.collect_doc_comments();
+            if self.eat(&TokenKind::Dedent) || self.is_eof() {
+                break;
+            }
+            let m_start = self.peek().span;
+            if self.eat(&TokenKind::Pass) {
+                self.expect_newline_or_eof();
+            } else if self.eat(&TokenKind::Type) {
+                if let Some((t_name, mut t_end)) =
+                    self.expect_ident("expected associated type name")
+                {
+                    let mut bounds = Vec::new();
+                    if self.eat(&TokenKind::Colon) {
+                        loop {
+                            let Some(b_ty) = self.parse_type() else {
+                                self.synchronize_to_newline();
+                                break;
+                            };
+                            t_end = b_ty.span;
+                            bounds.push(b_ty);
+                            if !self.eat(&TokenKind::Plus) {
+                                break;
+                            }
+                        }
+                    }
+                    self.expect_newline_or_eof();
+                    let span = m_start.merge(t_end);
+                    end = span;
+                    assoc_types.push(AssocTypeDecl {
+                        name: t_name,
+                        bounds,
+                        span,
+                    });
+                } else {
+                    self.synchronize_to_newline();
+                }
+            } else if matches!(self.peek_kind(), TokenKind::Function) {
+                if let Some(m) = self.parse_trait_method(docs, m_start) {
+                    end = m.span;
+                    methods.push(m);
+                } else {
+                    self.synchronize_to_newline();
+                }
+            } else {
+                let span = self.peek().span;
+                self.diagnostics.push(Diagnostic::error(
+                    "E0105",
+                    "expected 'type' or 'function' inside trait block",
+                    span,
+                ));
+                self.synchronize_to_newline();
+            }
+            if self.pos == before && !self.is_eof() {
+                self.pos += 1;
+            }
+        }
+
+        Some(TraitDecl {
+            is_public,
+            name,
+            generics,
+            assoc_types,
+            methods,
+            span: start.merge(end),
+        })
+    }
+
+    fn parse_trait_method(
+        &mut self,
+        doc_comments: Vec<String>,
+        start: Span,
+    ) -> Option<TraitMethod> {
+        self.advance(); // 'function'
+        let (name, _) = self.expect_ident("expected trait method name")?;
+        let generics = self.parse_generic_params()?;
+        self.expect(&TokenKind::LParen, "expected '(' after trait method name")?;
+        let mut params = Vec::new();
+        while !matches!(self.peek_kind(), TokenKind::RParen | TokenKind::Eof) {
+            params.push(self.parse_param()?);
+            if !self.eat(&TokenKind::Comma) {
+                break;
+            }
+        }
+        let close = self.expect(&TokenKind::RParen, "expected ')' after parameters")?;
+        let mut end = close.span;
+        let return_type = if self.eat(&TokenKind::Arrow) {
+            let ty = self.parse_type()?;
+            end = ty.span;
+            Some(ty)
+        } else {
+            None
+        };
+        let body = if self.eat(&TokenKind::Colon) {
+            let b = self.parse_block()?;
+            if let Some(last) = b.last() {
+                end = last.span;
+            }
+            Some(b)
+        } else {
+            self.expect_newline_or_eof();
+            None
+        };
+        Some(TraitMethod {
+            doc_comments,
+            name,
+            generics,
+            params,
+            return_type,
+            body,
+            span: start.merge(end),
+        })
+    }
+
     fn parse_impl(&mut self, start: Span) -> Option<ImplDecl> {
         self.advance(); // 'implement'
         let generics = self.parse_generic_params()?;
@@ -669,6 +813,7 @@ impl<'a> Parser<'a> {
             "expected indented methods in implement block",
         )?;
 
+        let mut assoc_types = Vec::new();
         let mut methods = Vec::new();
         loop {
             let before = self.pos;
@@ -677,6 +822,30 @@ impl<'a> Parser<'a> {
                 break;
             }
             let m_start = self.peek().span;
+            if self.eat(&TokenKind::Type) {
+                if let Some((t_name, _)) = self.expect_ident("expected associated type name") {
+                    if self
+                        .expect(&TokenKind::Eq, "expected '=' in associated type binding")
+                        .is_some()
+                    {
+                        if let Some(ty) = self.parse_type() {
+                            let span = m_start.merge(ty.span);
+                            self.expect_newline_or_eof();
+                            assoc_types.push((t_name, ty, span));
+                        } else {
+                            self.synchronize_to_newline();
+                        }
+                    } else {
+                        self.synchronize_to_newline();
+                    }
+                } else {
+                    self.synchronize_to_newline();
+                }
+                if self.pos == before && !self.is_eof() {
+                    self.pos += 1;
+                }
+                continue;
+            }
             let is_public = self.eat(&TokenKind::Public);
             if matches!(self.peek_kind(), TokenKind::Function) {
                 if let Some(func) = self.parse_function(is_public, m_start) {
@@ -693,7 +862,7 @@ impl<'a> Parser<'a> {
                 let span = self.peek().span;
                 self.diagnostics.push(Diagnostic::error(
                     "E0105",
-                    "expected method ('function') inside implement block",
+                    "expected 'type' or method ('function') inside implement block",
                     span,
                 ));
                 self.synchronize_to_newline();
@@ -708,6 +877,7 @@ impl<'a> Parser<'a> {
             generics,
             target,
             trait_ty,
+            assoc_types,
             methods,
             span: start.merge(end),
         })
@@ -1034,6 +1204,14 @@ impl<'a> Parser<'a> {
 
     fn parse_type_inner(&mut self) -> Option<Type> {
         let start = self.peek().span;
+        if self.eat(&TokenKind::Dynamic) {
+            let inner = self.parse_type()?;
+            let span = start.merge(inner.span);
+            return Some(Type {
+                kind: TypeKind::Dynamic(Box::new(inner)),
+                span,
+            });
+        }
         if self.eat(&TokenKind::Borrow) {
             let lifetime = if self.eat(&TokenKind::Lifetime) {
                 let (lt, _) = self.expect_ident("expected lifetime name after 'lifetime'")?;
@@ -1109,8 +1287,21 @@ impl<'a> Parser<'a> {
         }
 
         let mut args = Vec::new();
+        let mut assoc_args = Vec::new();
         if self.eat(&TokenKind::LBracket) {
             while !matches!(self.peek_kind(), TokenKind::RBracket | TokenKind::Eof) {
+                if let TokenKind::Ident(assoc_name) = self.peek_kind().clone() {
+                    if matches!(self.peek_offset(1), TokenKind::Eq) {
+                        self.advance();
+                        self.advance();
+                        let val_ty = self.parse_type()?;
+                        assoc_args.push((assoc_name, val_ty));
+                        if !self.eat(&TokenKind::Comma) {
+                            break;
+                        }
+                        continue;
+                    }
+                }
                 args.push(self.parse_type()?);
                 if !self.eat(&TokenKind::Comma) {
                     break;
@@ -1122,7 +1313,11 @@ impl<'a> Parser<'a> {
         }
 
         Some(Type {
-            kind: TypeKind::Named { path, args },
+            kind: TypeKind::Named {
+                path,
+                args,
+                assoc_args,
+            },
             span: start.merge(end),
         })
     }

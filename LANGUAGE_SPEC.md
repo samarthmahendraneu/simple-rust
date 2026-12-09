@@ -29,8 +29,9 @@ This specification defines the currently implemented syntax and exact Rust lower
 | `borrow mutable T` | `&mut T` | Exclusive mutable reference / borrow |
 | `lifetime a` | `'a` | Explicit lifetime parameter or reference annotation |
 | `implement` | `impl` | Inherent or trait implementation block |
-| `trait` | `trait` | Reserved keyword (full `trait` definitions planned in Phase 3) |
-| `dynamic` | `dyn` | Reserved keyword (trait objects planned in Phase 3) |
+| `trait` | `trait` | Trait definition block (associated types, required and default methods) |
+| `type` | `type` | Associated type declaration (`trait`) or binding (`implement`) |
+| `dynamic` | `dyn` | Dynamic trait object prefix (`dynamic Trait` -> `dyn Trait`) |
 | `import` | `use` | Module/item import |
 | `module` | `mod` | Submodule declaration (resolves `<name>.sr` or `<name>/mod.sr`) |
 | `as` | `as` | Import aliasing or type cast |

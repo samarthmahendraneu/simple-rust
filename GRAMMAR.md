@@ -10,6 +10,7 @@ Item            ::= ImportStmt
                   | FunctionDecl
                   | StructDecl
                   | EnumDecl
+                  | TraitDecl
                   | ImplDecl ;
 
 ModuleDecl      ::= "public"? "module" IDENT NEWLINE ;
@@ -32,7 +33,10 @@ StructField     ::= DocComment? "public"? IDENT ":" Type NEWLINE ;
 EnumDecl        ::= "public"? "enum" IDENT GenericParams? ":" NEWLINE INDENT EnumVariant+ DEDENT ;
 EnumVariant     ::= DocComment? IDENT ( "(" TypeList ")" | ":" NEWLINE INDENT StructField+ DEDENT )? NEWLINE ;
 
-ImplDecl        ::= "implement" GenericParams? Type ("for" Type)? ":" NEWLINE INDENT (DocComment? FunctionDecl | NEWLINE)+ DEDENT ;
+TraitDecl       ::= "public"? "trait" IDENT GenericParams? ":" NEWLINE INDENT (AssocTypeDecl | TraitMethod | "pass" | NEWLINE)+ DEDENT ;
+AssocTypeDecl   ::= "type" IDENT (":" Type ("+" Type)*)? NEWLINE ;
+TraitMethod     ::= DocComment? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? (":" Block | NEWLINE) ;
+ImplDecl        ::= "implement" GenericParams? Type ("for" Type)? ":" NEWLINE INDENT (DocComment? ("type" IDENT "=" Type NEWLINE | FunctionDecl) | NEWLINE)+ DEDENT ;
 
 Block           ::= NEWLINE INDENT Statement+ DEDENT ;
 
@@ -58,7 +62,8 @@ MatchStmt       ::= "match" Expr ":" NEWLINE INDENT MatchArm+ DEDENT ;
 MatchArm        ::= "case" Pattern ("if" Expr)? ":" Block ;
 AssignOrExprStmt::= Expr ( ("=" | "+=" | "-=" | "*=" | "/=") Expr )? NEWLINE ;
 
-Type            ::= "borrow" ("lifetime" IDENT)? "mutable"? Type
+Type            ::= "dynamic" Type
+                  | "borrow" ("lifetime" IDENT)? "mutable"? Type
                   | "(" (Type ("," Type)* ","?)? ")"
                   | "[" Type (";" Expr)? "]"
                   | Path ("[" TypeList "]")? ;
