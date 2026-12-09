@@ -93,8 +93,8 @@ fn main() -> ExitCode {
             }
         }
         "check" => {
-            if args.len() < 2 {
-                eprintln!("error: missing input file for 'check'");
+            if args.len() != 2 {
+                eprintln!("error: usage: simplerust check <file.sr>");
                 return ExitCode::FAILURE;
             }
             match check_file(Path::new(&args[1])) {
@@ -178,10 +178,10 @@ fn main() -> ExitCode {
                 Ok(output) => {
                     let _ = io::stdout().write_all(&output.stdout);
                     let _ = io::stderr().write_all(&output.stderr);
-                    if output.status.success() {
-                        ExitCode::SUCCESS
-                    } else {
-                        ExitCode::FAILURE
+                    match output.status.code() {
+                        Some(0) => ExitCode::SUCCESS,
+                        Some(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+                        None => ExitCode::FAILURE,
                     }
                 }
                 Err(err) => {
@@ -191,8 +191,8 @@ fn main() -> ExitCode {
             }
         }
         "test" => {
-            if args.len() < 2 {
-                eprintln!("error: missing input file for 'test'");
+            if args.len() != 2 {
+                eprintln!("error: usage: simplerust test <file.sr>");
                 return ExitCode::FAILURE;
             }
             match test_file(Path::new(&args[1])) {
@@ -212,16 +212,22 @@ fn main() -> ExitCode {
             }
         }
         "cargo-build" => {
-            let mut dir = Path::new(".");
+            let mut dir: Option<&Path> = None;
             let mut release = false;
             for arg in args.iter().skip(1) {
                 if arg == "--release" {
                     release = true;
+                } else if arg.starts_with('-') {
+                    eprintln!("error: unknown option '{arg}'");
+                    return ExitCode::FAILURE;
+                } else if dir.is_some() {
+                    eprintln!("error: unexpected argument '{arg}'");
+                    return ExitCode::FAILURE;
                 } else {
-                    dir = Path::new(arg);
+                    dir = Some(Path::new(arg));
                 }
             }
-            match build_cargo_project(dir, release) {
+            match build_cargo_project(dir.unwrap_or_else(|| Path::new(".")), release) {
                 Ok(bin) => {
                     println!("cargo built: {}", bin.display());
                     ExitCode::SUCCESS
@@ -233,8 +239,8 @@ fn main() -> ExitCode {
             }
         }
         "new" => {
-            if args.len() < 2 {
-                eprintln!("error: missing project name for 'new'");
+            if args.len() != 2 {
+                eprintln!("error: usage: simplerust new <project_name>");
                 return ExitCode::FAILURE;
             }
             match new_project(Path::new("."), &args[1]) {
@@ -286,7 +292,7 @@ fn main() -> ExitCode {
             }
         }
         "migrate" => {
-            if args.len() < 4 || args[2] != "-o" {
+            if args.len() != 4 || args[2] != "-o" {
                 eprintln!("error: usage: simplerust migrate <src_dir> -o <dst_dir>");
                 return ExitCode::FAILURE;
             }
@@ -370,6 +376,12 @@ fn main() -> ExitCode {
             for arg in args.iter().skip(1) {
                 if arg == "--check" {
                     check_only = true;
+                } else if arg.starts_with('-') {
+                    eprintln!("error: unknown option '{arg}'");
+                    return ExitCode::FAILURE;
+                } else if file_arg.is_some() {
+                    eprintln!("error: unexpected argument '{arg}'");
+                    return ExitCode::FAILURE;
                 } else {
                     file_arg = Some(arg);
                 }
@@ -404,8 +416,18 @@ fn main() -> ExitCode {
             let mut runs = 5usize;
             let mut i = 3;
             while i < args.len() {
-                if args[i] == "--runs" && i + 1 < args.len() {
-                    runs = args[i + 1].parse::<usize>().unwrap_or(5);
+                if args[i] == "--runs" {
+                    if i + 1 >= args.len() {
+                        eprintln!("error: missing run count after '--runs'");
+                        return ExitCode::FAILURE;
+                    }
+                    match args[i + 1].parse::<usize>() {
+                        Ok(n) if (1..=10_000).contains(&n) => runs = n,
+                        _ => {
+                            eprintln!("error: '--runs' requires an integer between 1 and 10000");
+                            return ExitCode::FAILURE;
+                        }
+                    }
                     i += 2;
                 } else {
                     eprintln!("error: unknown option '{}'", args[i]);
@@ -443,13 +465,20 @@ fn main() -> ExitCode {
                 }
             }
         }
-        "lsp" => match lsp::serve_stdio() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("lsp error: {err}");
-                ExitCode::FAILURE
+        "lsp" => {
+            if args.len() != 1 {
+                eprintln!("error: usage: simplerust lsp");
+                return ExitCode::FAILURE;
             }
-        },
+            match lsp::serve_stdio_checked() {
+                Ok(true) => ExitCode::SUCCESS,
+                Ok(false) => ExitCode::from(1),
+                Err(err) => {
+                    eprintln!("lsp error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         other => {
             eprintln!("error: unknown command '{other}'");
             print_help();
