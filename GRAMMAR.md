@@ -1,0 +1,95 @@
+# SimpleRust Grammar (EBNF, v0.1.0-alpha)
+
+This document defines the exact grammar accepted by `simplerust-parser` in v0.1.0-alpha.
+
+```ebnf
+Program         ::= (DocComment? Item | NEWLINE)* EOF ;
+
+Item            ::= ImportStmt
+                  | FunctionDecl
+                  | StructDecl
+                  | EnumDecl
+                  | ImplDecl ;
+
+ImportStmt      ::= "import" ModulePath ( "as" IDENT | ":" ImportItem ("," ImportItem)* )? NEWLINE ;
+ImportItem      ::= IDENT ("as" IDENT)? ;
+ModulePath      ::= IDENT (("." | "::") IDENT)* ;
+
+GenericParams   ::= "[" GenericParam ("," GenericParam)* ","? "]" ;
+GenericParam    ::= "lifetime" IDENT
+                  | IDENT (":" Type ("+" Type)*)? ;
+
+FunctionDecl    ::= "public"? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? ":" Block ;
+ParamList       ::= Param ("," Param)* ","? ;
+Param           ::= ("borrow" "mutable"?)? "self"
+                  | "mutable"? IDENT ":" Type ;
+
+StructDecl      ::= "public"? "struct" IDENT GenericParams? ":" NEWLINE INDENT StructField+ DEDENT ;
+StructField     ::= DocComment? "public"? IDENT ":" Type NEWLINE ;
+
+EnumDecl        ::= "public"? "enum" IDENT GenericParams? ":" NEWLINE INDENT EnumVariant+ DEDENT ;
+EnumVariant     ::= DocComment? IDENT ( "(" TypeList ")" | ":" NEWLINE INDENT StructField+ DEDENT )? NEWLINE ;
+
+ImplDecl        ::= "implement" GenericParams? Type ("for" Type)? ":" NEWLINE INDENT (DocComment? FunctionDecl | NEWLINE)+ DEDENT ;
+
+Block           ::= NEWLINE INDENT Statement+ DEDENT ;
+
+Statement       ::= LetStmt
+                  | ReturnStmt
+                  | IfStmt
+                  | WhileStmt
+                  | LoopStmt
+                  | ForStmt
+                  | MatchStmt
+                  | "break" NEWLINE
+                  | "continue" NEWLINE
+                  | "pass" NEWLINE
+                  | AssignOrExprStmt ;
+
+LetStmt         ::= "let" "mutable"? PatternOrTuple (":" Type)? "=" Expr NEWLINE ;
+ReturnStmt      ::= "return" Expr? NEWLINE ;
+IfStmt          ::= "if" Expr ":" Block ("elif" Expr ":" Block)* ("else" ":" Block)? ;
+WhileStmt       ::= "while" Expr ":" Block ;
+LoopStmt        ::= "loop" ":" Block ;
+ForStmt         ::= "for" PatternOrTuple "in" Expr ":" Block ;
+MatchStmt       ::= "match" Expr ":" NEWLINE INDENT MatchArm+ DEDENT ;
+MatchArm        ::= "case" Pattern ("if" Expr)? ":" Block ;
+AssignOrExprStmt::= Expr ( ("=" | "+=" | "-=" | "*=" | "/=") Expr )? NEWLINE ;
+
+Type            ::= "borrow" ("lifetime" IDENT)? "mutable"? Type
+                  | "(" (Type ("," Type)+ ","?)? ")"
+                  | "[" Type "]"
+                  | Path ("[" TypeList "]")? ;
+TypeList        ::= Type ("," Type)* ","? ;
+Path            ::= IDENT ( ("." | "::") IDENT )* ;
+
+PatternOrTuple  ::= Pattern ("," Pattern)* ","? ;
+Pattern         ::= "_"
+                  | "mutable" IDENT
+                  | IDENT ( PathSuffix? "(" PatternList? ")" | PathSuffix )?
+                  | "(" PatternList? ")"
+                  | "-"? PrimaryExprLiteral ;
+PathSuffix      ::= (("." | "::") IDENT)+ ;
+PatternList     ::= Pattern ("," Pattern)* ","? ;
+
+Expr            ::= OrExpr ;
+OrExpr          ::= AndExpr ("or" AndExpr)* ;
+AndExpr         ::= CmpExpr ("and" CmpExpr)* ;
+CmpExpr         ::= RangeExpr ( ("==" | "!=" | "<" | "<=" | ">" | ">=") RangeExpr )* ;
+RangeExpr       ::= AddExpr ( (".." | "..=") AddExpr )* ;
+AddExpr         ::= MulExpr ( ("+" | "-") MulExpr )* ;
+MulExpr         ::= UnaryExpr ( ("*" | "/" | "%") UnaryExpr )* ;
+UnaryExpr       ::= ("-" | "not" | "*" | "borrow" "mutable"? | "try") UnaryExpr | PostfixExpr ;
+PostfixExpr     ::= PrimaryExpr ( CallSuffix | GenericCallSuffix | "." IDENT | "[" Expr "]" | "?" )* ;
+CallSuffix      ::= "(" ArgList? ")" ;
+GenericCallSuffix ::= "[" TypeList "]" "(" ArgList? ")" ;
+ArgList         ::= Expr ("," Expr)* ","? ;
+
+PrimaryExpr     ::= INT | FLOAT | STRING | CHAR | "true" | "false"
+                  | "(" (Expr ("," Expr)* ","?)? ")"
+                  | "[" ArgList? "]"
+                  | StructLit
+                  | ColonPath ;
+ColonPath       ::= IDENT ("::" IDENT)* ;
+StructLit       ::= (ColonPath | IDENT "." UpperIdent) "{" (IDENT ":" Expr ("," IDENT ":" Expr)* ","?)? "}" ;
+```

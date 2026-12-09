@@ -1,0 +1,40 @@
+struct Wrapper[T]:
+    value: T
+
+implement Default for Wrapper[Int32]:
+    function default() -> Wrapper[Int32]:
+        return Wrapper { value: 99 }
+
+enum Node[T]:
+    Leaf(T)
+    Boxed:
+        width: T
+        height: T
+
+function max_of[T: PartialOrd + Copy](a: T, b: T) -> T:
+    if a >= b:
+        return a
+    return b
+
+public function main():
+    let w = Wrapper.default()
+    let m = max_of(12, 42)
+    let leaf = Node.Leaf(7)
+    let boxed = Node.Boxed { width: 3, height: 4 }
+    let leaf_val = match_leaf(borrow leaf)
+    let boxed_ok = is_non_leaf(borrow boxed)
+    print("{} {} {} {}", w.value, m, leaf_val, boxed_ok)
+
+function match_leaf(n: borrow Node[Int32]) -> Int32:
+    match n:
+        case Node.Leaf(v):
+            return *v
+        case _:
+            return 0
+
+function is_non_leaf(n: borrow Node[Int32]) -> Bool:
+    match n:
+        case Node.Leaf(_):
+            return false
+        case _:
+            return true

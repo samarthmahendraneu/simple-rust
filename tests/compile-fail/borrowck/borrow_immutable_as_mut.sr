@@ -1,0 +1,6 @@
+function modify(s: borrow mutable String):
+    s.push_str("!")
+
+public function main():
+    let s = String.from("immutable")
+    modify(borrow mutable s)

@@ -1,0 +1,21 @@
+[package]
+name = "simplerust-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line interface and rustc driver for SimpleRust"
+
+[[bin]]
+name = "simplerust"
+path = "src/main.rs"
+
+[dependencies]
+simplerust-ast = { path = "../simplerust-ast" }
+simplerust-codegen = { path = "../simplerust-codegen" }
+simplerust-diagnostics = { path = "../simplerust-diagnostics" }
+simplerust-lexer = { path = "../simplerust-lexer" }
+simplerust-parser = { path = "../simplerust-parser" }
+simplerust-reverse = { path = "../simplerust-reverse" }
+
+[lints]
+workspace = true

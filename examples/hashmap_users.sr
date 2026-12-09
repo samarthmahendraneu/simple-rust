@@ -1,0 +1,14 @@
+import std.collections: HashMap
+
+public function main():
+    let mutable users = HashMap[borrow str, Int32]()
+    users.insert("Alice", 25)
+    users.insert("Bob", 30)
+
+    let mutable entries = Vector[(borrow str, Int32)]()
+    for (name, age) in users:
+        entries.push((name, age))
+    entries.sort()
+
+    for (name, age) in entries:
+        print("{} is {} years old", name, age)

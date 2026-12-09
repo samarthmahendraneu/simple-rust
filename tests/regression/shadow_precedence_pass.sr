@@ -1,0 +1,15 @@
+import std.fs
+
+function demo(fs: borrow str) -> USize:
+    # Local binding `fs` shadows imported module `std.fs`.
+    return fs.len()
+
+function empty_pass(flag: Bool):
+    if flag:
+        pass
+
+public function main():
+    let a = 1 + 2 * 3 == 7 and not false or false
+    empty_pass(a)
+    let len = demo("hello")
+    print("{} {}", a, len)

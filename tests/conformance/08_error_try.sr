@@ -1,0 +1,21 @@
+function checked_div(a: Int32, b: Int32) -> Result[Int32, borrow lifetime static str]:
+    if b == 0:
+        return Err("division by zero")
+    return Ok(a / b)
+
+function compute(x: Int32) -> Result[Int32, borrow lifetime static str]:
+    let q = try checked_div(100, x)
+    return Ok(q + 5)
+
+public function main():
+    match compute(4):
+        case Ok(v):
+            print("ok={}", v)
+        case Err(e):
+            print("err={}", e)
+
+    match compute(0):
+        case Ok(v):
+            print("ok={}", v)
+        case Err(e):
+            print("err={}", e)

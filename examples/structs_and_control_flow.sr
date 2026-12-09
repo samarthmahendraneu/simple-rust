@@ -1,0 +1,35 @@
+## Demonstrates structs, methods, enums, pattern matching, and control flow.
+public struct Counter:
+    public value: Int32
+
+implement Counter:
+    public function new(start: Int32) -> Counter:
+        return Counter { value: start }
+
+    public function bump(borrow mutable self, delta: Int32):
+        self.value += delta
+
+public enum Command:
+    Add(Int32)
+    Reset
+    Quit
+
+public function main():
+    let mutable c = Counter.new(10)
+    let cmds = [Command.Add(5), Command.Reset, Command.Add(42), Command.Quit]
+
+    for cmd in cmds:
+        match cmd:
+            case Command.Add(n):
+                c.bump(n)
+            case Command.Reset:
+                c.value = 0
+            case Command.Quit:
+                break
+
+    if c.value > 40:
+        print("final={}", c.value)
+    elif c.value == 0:
+        print("zero")
+    else:
+        print("other")

@@ -1,0 +1,792 @@
+use simplerust_diagnostics::{Diagnostic, Span};
+
+const MAX_INDENT_DEPTH: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TokenKind {
+    // Indentation & structure
+    Newline,
+    Indent,
+    Dedent,
+    Eof,
+
+    // Comments
+    DocComment(String),
+
+    // Identifiers & literals
+    Ident(String),
+    IntLit(String),
+    FloatLit(String),
+    StringLit(String),
+    CharLit(String),
+
+    // Keywords
+    Public,
+    Function,
+    Let,
+    Mutable,
+    Borrow,
+    Lifetime,
+    Import,
+    As,
+    Struct,
+    Enum,
+    Implement,
+    Trait,
+    Return,
+    If,
+    Elif,
+    Else,
+    While,
+    For,
+    In,
+    Loop,
+    Break,
+    Continue,
+    Match,
+    Case,
+    Try,
+    Dynamic,
+    And,
+    Or,
+    Not,
+    True,
+    False,
+    Pass,
+
+    // Delimiters
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    LBrace,
+    RBrace,
+    Colon,
+    Comma,
+    Dot,
+    DoubleColon,
+    Arrow,
+    FatArrow,
+    DotDot,
+    DotDotEq,
+    Question,
+
+    // Operators & assignment
+    Plus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Eq,
+    EqEq,
+    NotEq,
+    Lt,
+    LtEq,
+    Gt,
+    GtEq,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    SlashEq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Token {
+    pub kind: TokenKind,
+    pub span: Span,
+}
+
+impl Token {
+    pub fn new(kind: TokenKind, span: Span) -> Self {
+        Self { kind, span }
+    }
+}
+
+pub fn lex(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
+    let mut lexer = Lexer::new(source);
+    lexer.lex_all();
+    if lexer.diagnostics.is_empty() {
+        Ok(lexer.tokens)
+    } else {
+        Err(lexer.diagnostics)
+    }
+}
+
+struct Lexer<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+    indent_stack: Vec<usize>,
+    bracket_depth: usize,
+    at_line_start: bool,
+    tokens: Vec<Token>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'a> Lexer<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+            indent_stack: vec![0],
+            bracket_depth: 0,
+            at_line_start: true,
+            tokens: Vec::new(),
+            diagnostics: Vec::new(),
+        }
+    }
+
+    fn peek_byte(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn peek_byte_at(&self, offset: usize) -> Option<u8> {
+        self.bytes.get(self.pos + offset).copied()
+    }
+
+    fn lex_all(&mut self) {
+        while self.pos < self.bytes.len() {
+            if self.at_line_start && self.bracket_depth == 0 {
+                self.process_leading_indentation();
+                if self.pos >= self.bytes.len() {
+                    break;
+                }
+            }
+
+            let b = self.bytes[self.pos];
+            match b {
+                b'\0' => {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0005",
+                        "unexpected NUL byte in source file",
+                        Span::new(self.pos, self.pos + 1),
+                    ));
+                    self.pos += 1;
+                }
+                b' ' => {
+                    self.pos += 1;
+                }
+                b'\t' => {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0001",
+                            "tab characters are not allowed in SimpleRust source",
+                            Span::new(self.pos, self.pos + 1),
+                        )
+                        .with_hint("replace tabs with spaces"),
+                    );
+                    self.pos += 1;
+                }
+                b'\r' => {
+                    if self.peek_byte_at(1) == Some(b'\n') {
+                        self.emit_newline(self.pos, self.pos + 2);
+                        self.pos += 2;
+                    } else {
+                        self.emit_newline(self.pos, self.pos + 1);
+                        self.pos += 1;
+                    }
+                }
+                b'\n' => {
+                    self.emit_newline(self.pos, self.pos + 1);
+                    self.pos += 1;
+                }
+                b'#' => {
+                    self.lex_comment();
+                }
+                b'"' => {
+                    self.lex_string();
+                }
+                b'\'' => {
+                    self.lex_char();
+                }
+                b'0'..=b'9' => {
+                    self.lex_number();
+                }
+                b'_' | b'a'..=b'z' | b'A'..=b'Z' => {
+                    self.lex_ident_or_keyword();
+                }
+                b'(' | b'[' | b'{' | b')' | b']' | b'}' | b':' | b',' | b'.' | b'?' | b'+'
+                | b'-' | b'*' | b'/' | b'%' | b'=' | b'!' | b'<' | b'>' => {
+                    self.lex_punctuation();
+                }
+                _ => {
+                    let ch = self.src[self.pos..].chars().next().unwrap_or('\u{FFFD}');
+                    let len = ch.len_utf8();
+                    if ch.is_alphabetic() {
+                        self.lex_ident_or_keyword();
+                    } else {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0005",
+                            format!("unexpected character '{}'", ch),
+                            Span::new(self.pos, self.pos + len),
+                        ));
+                        self.pos += len;
+                    }
+                }
+            }
+        }
+
+        // Ensure trailing newline before unwinding indentation if last token wasn't Newline/Dedent.
+        if let Some(last) = self.tokens.last() {
+            if !matches!(
+                last.kind,
+                TokenKind::Newline | TokenKind::Dedent | TokenKind::DocComment(_)
+            ) {
+                self.tokens.push(Token::new(
+                    TokenKind::Newline,
+                    Span::new(self.pos, self.pos),
+                ));
+            }
+        }
+
+        while self.indent_stack.len() > 1 {
+            self.indent_stack.pop();
+            self.tokens
+                .push(Token::new(TokenKind::Dedent, Span::new(self.pos, self.pos)));
+        }
+
+        self.tokens
+            .push(Token::new(TokenKind::Eof, Span::new(self.pos, self.pos)));
+    }
+
+    fn emit_newline(&mut self, start: usize, end: usize) {
+        if self.bracket_depth == 0 {
+            self.at_line_start = true;
+            let should_emit = self
+                .tokens
+                .last()
+                .is_some_and(|t| !matches!(t.kind, TokenKind::Newline | TokenKind::Indent));
+            if should_emit {
+                self.tokens
+                    .push(Token::new(TokenKind::Newline, Span::new(start, end)));
+            }
+        }
+    }
+
+    fn process_leading_indentation(&mut self) {
+        loop {
+            let line_start = self.pos;
+            let mut indent = 0usize;
+            while self.pos < self.bytes.len() {
+                match self.bytes[self.pos] {
+                    b' ' => {
+                        indent += 1;
+                        self.pos += 1;
+                    }
+                    b'\t' => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "E0001",
+                                "tab characters are not allowed in indentation",
+                                Span::new(self.pos, self.pos + 1),
+                            )
+                            .with_hint("indent blocks using spaces only (4 spaces recommended)"),
+                        );
+                        indent += 4;
+                        self.pos += 1;
+                    }
+                    _ => break,
+                }
+            }
+
+            if self.pos >= self.bytes.len() {
+                self.at_line_start = false;
+                return;
+            }
+
+            // Skip blank lines
+            match self.bytes[self.pos] {
+                b'\r' => {
+                    self.pos += if self.peek_byte_at(1) == Some(b'\n') {
+                        2
+                    } else {
+                        1
+                    };
+                    continue;
+                }
+                b'\n' => {
+                    self.pos += 1;
+                    continue;
+                }
+                b'#' => {
+                    // Regular comments (# or ###...) do not alter indentation.
+                    // Doc comments (## ...) are emitted as tokens at the current indentation level.
+                    let is_doc =
+                        self.peek_byte_at(1) == Some(b'#') && self.peek_byte_at(2) != Some(b'#');
+                    if !is_doc {
+                        self.skip_to_eol();
+                        if self.peek_byte() == Some(b'\r') {
+                            self.pos += 1;
+                        }
+                        if self.peek_byte() == Some(b'\n') {
+                            self.pos += 1;
+                        }
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+
+            self.at_line_start = false;
+            let current = *self.indent_stack.last().unwrap_or(&0);
+            if indent > current {
+                if self.indent_stack.len() >= MAX_INDENT_DEPTH {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0002",
+                        format!("maximum indentation depth ({MAX_INDENT_DEPTH}) exceeded"),
+                        Span::new(line_start, self.pos),
+                    ));
+                    return;
+                }
+                self.indent_stack.push(indent);
+                self.tokens.push(Token::new(
+                    TokenKind::Indent,
+                    Span::new(line_start, self.pos),
+                ));
+            } else if indent < current {
+                while self.indent_stack.last().copied().unwrap_or(0) > indent {
+                    self.indent_stack.pop();
+                    self.tokens.push(Token::new(
+                        TokenKind::Dedent,
+                        Span::new(line_start, self.pos),
+                    ));
+                }
+                if self.indent_stack.last().copied().unwrap_or(0) != indent {
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            "E0003",
+                            "inconsistent dedent level does not match any outer indentation level",
+                            Span::new(line_start, self.pos),
+                        )
+                        .with_hint("align this line with an enclosing block's indentation"),
+                    );
+                }
+            }
+            return;
+        }
+    }
+
+    fn skip_to_eol(&mut self) {
+        while let Some(b) = self.peek_byte() {
+            if b == b'\n' || b == b'\r' {
+                break;
+            }
+            self.pos += 1;
+        }
+    }
+
+    fn lex_comment(&mut self) {
+        let start = self.pos;
+        if self.peek_byte_at(1) == Some(b'#') && self.peek_byte_at(2) != Some(b'#') {
+            self.pos += 2;
+            let text_start = self.pos;
+            self.skip_to_eol();
+            let raw = self.src[text_start..self.pos].trim().to_string();
+            self.tokens.push(Token::new(
+                TokenKind::DocComment(raw),
+                Span::new(start, self.pos),
+            ));
+            if self.peek_byte() == Some(b'\r') {
+                self.pos += 1;
+            }
+            if self.peek_byte() == Some(b'\n') {
+                self.pos += 1;
+            }
+            if self.bracket_depth == 0 {
+                self.at_line_start = true;
+            }
+        } else {
+            self.skip_to_eol();
+        }
+    }
+
+    fn lex_string(&mut self) {
+        let start = self.pos;
+        self.pos += 1; // opening '"'
+        let mut content = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            match b {
+                b'"' => {
+                    self.pos += 1;
+                    self.tokens.push(Token::new(
+                        TokenKind::StringLit(content),
+                        Span::new(start, self.pos),
+                    ));
+                    return;
+                }
+                b'\\' => {
+                    let esc_start = self.pos;
+                    self.pos += 1;
+                    if self.pos >= self.bytes.len() {
+                        break;
+                    }
+                    let esc = self.src[self.pos..].chars().next().unwrap_or('\u{FFFD}');
+                    self.pos += esc.len_utf8();
+                    match esc {
+                        'n' => content.push('\n'),
+                        'r' => content.push('\r'),
+                        't' => content.push('\t'),
+                        '\\' => content.push('\\'),
+                        '"' => content.push('"'),
+                        '\'' => content.push('\''),
+                        '0' => content.push('\0'),
+                        other => {
+                            self.diagnostics.push(Diagnostic::error(
+                                "E0004",
+                                format!("unknown escape sequence '\\{}'", other),
+                                Span::new(esc_start, self.pos),
+                            ));
+                        }
+                    }
+                }
+                b'\n' | b'\r' => {
+                    break;
+                }
+                _ => {
+                    let ch = self.src[self.pos..].chars().next().unwrap_or('\u{FFFD}');
+                    content.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+            }
+        }
+        self.diagnostics.push(Diagnostic::error(
+            "E0004",
+            "unterminated string literal",
+            Span::new(start, self.pos),
+        ));
+    }
+
+    fn lex_char(&mut self) {
+        let start = self.pos;
+        self.pos += 1; // opening '\''
+        let mut raw = String::new();
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b == b'\'' {
+                self.pos += 1;
+                if raw.is_empty() {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0004",
+                        "empty character literal",
+                        Span::new(start, self.pos),
+                    ));
+                } else {
+                    self.tokens.push(Token::new(
+                        TokenKind::CharLit(raw),
+                        Span::new(start, self.pos),
+                    ));
+                }
+                return;
+            }
+            if b == b'\n' || b == b'\r' {
+                break;
+            }
+            if b == b'\\' {
+                raw.push('\\');
+                self.pos += 1;
+                if self.pos < self.bytes.len() {
+                    let ch = self.src[self.pos..].chars().next().unwrap_or('\u{FFFD}');
+                    raw.push(ch);
+                    self.pos += ch.len_utf8();
+                }
+            } else {
+                let ch = self.src[self.pos..].chars().next().unwrap_or('\u{FFFD}');
+                raw.push(ch);
+                self.pos += ch.len_utf8();
+            }
+        }
+        self.diagnostics.push(Diagnostic::error(
+            "E0004",
+            "unterminated character literal",
+            Span::new(start, self.pos),
+        ));
+    }
+
+    fn lex_number(&mut self) {
+        let start = self.pos;
+        let mut is_float = false;
+
+        // Handle hex / binary / octal prefixes
+        if self.bytes[self.pos] == b'0' {
+            if let Some(prefix) = self.peek_byte_at(1) {
+                if matches!(prefix, b'x' | b'X' | b'b' | b'B' | b'o' | b'O') {
+                    self.pos += 2;
+                    while let Some(b) = self.peek_byte() {
+                        if b.is_ascii_hexdigit() || b == b'_' {
+                            self.pos += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    self.consume_ident_suffix();
+                    let text = self.src[start..self.pos].to_string();
+                    self.tokens.push(Token::new(
+                        TokenKind::IntLit(text),
+                        Span::new(start, self.pos),
+                    ));
+                    return;
+                }
+            }
+        }
+
+        while let Some(b) = self.peek_byte() {
+            if b.is_ascii_digit() || b == b'_' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+
+        // Check for fractional part (avoid consuming `..` range operator)
+        if self.peek_byte() == Some(b'.')
+            && self
+                .peek_byte_at(1)
+                .is_some_and(|next| next.is_ascii_digit())
+        {
+            is_float = true;
+            self.pos += 1;
+            while let Some(b) = self.peek_byte() {
+                if b.is_ascii_digit() || b == b'_' {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        // Optional exponent
+        if matches!(self.peek_byte(), Some(b'e' | b'E')) {
+            is_float = true;
+            self.pos += 1;
+            if matches!(self.peek_byte(), Some(b'+' | b'-')) {
+                self.pos += 1;
+            }
+            while let Some(b) = self.peek_byte() {
+                if b.is_ascii_digit() || b == b'_' {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+
+        self.consume_ident_suffix();
+        let text = self.src[start..self.pos].to_string();
+        let kind = if is_float {
+            TokenKind::FloatLit(text)
+        } else {
+            TokenKind::IntLit(text)
+        };
+        self.tokens
+            .push(Token::new(kind, Span::new(start, self.pos)));
+    }
+
+    fn consume_ident_suffix(&mut self) {
+        if self
+            .peek_byte()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        {
+            while let Some(b) = self.peek_byte() {
+                if b.is_ascii_alphanumeric() || b == b'_' {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn lex_ident_or_keyword(&mut self) {
+        let start = self.pos;
+        while self.pos < self.bytes.len() {
+            let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
+            if ch.is_alphanumeric() || ch == '_' {
+                self.pos += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let word = &self.src[start..self.pos];
+        let kind = match word {
+            "public" => TokenKind::Public,
+            "function" => TokenKind::Function,
+            "let" => TokenKind::Let,
+            "mutable" => TokenKind::Mutable,
+            "borrow" => TokenKind::Borrow,
+            "lifetime" => TokenKind::Lifetime,
+            "import" => TokenKind::Import,
+            "as" => TokenKind::As,
+            "struct" => TokenKind::Struct,
+            "enum" => TokenKind::Enum,
+            "implement" => TokenKind::Implement,
+            "trait" => TokenKind::Trait,
+            "return" => TokenKind::Return,
+            "if" => TokenKind::If,
+            "elif" => TokenKind::Elif,
+            "else" => TokenKind::Else,
+            "while" => TokenKind::While,
+            "for" => TokenKind::For,
+            "in" => TokenKind::In,
+            "loop" => TokenKind::Loop,
+            "break" => TokenKind::Break,
+            "continue" => TokenKind::Continue,
+            "match" => TokenKind::Match,
+            "case" => TokenKind::Case,
+            "try" => TokenKind::Try,
+            "dynamic" => TokenKind::Dynamic,
+            "and" => TokenKind::And,
+            "or" => TokenKind::Or,
+            "not" => TokenKind::Not,
+            "true" => TokenKind::True,
+            "false" => TokenKind::False,
+            "pass" => TokenKind::Pass,
+            _ => TokenKind::Ident(word.to_string()),
+        };
+        self.tokens
+            .push(Token::new(kind, Span::new(start, self.pos)));
+    }
+
+    fn lex_punctuation(&mut self) {
+        let start = self.pos;
+        let b = self.bytes[self.pos];
+        let next = self.peek_byte_at(1);
+        let next2 = self.peek_byte_at(2);
+
+        let (kind, len) = match (b, next, next2) {
+            (b'.', Some(b'.'), Some(b'=')) => (TokenKind::DotDotEq, 3),
+            (b'.', Some(b'.'), _) => (TokenKind::DotDot, 2),
+            (b'.', _, _) => (TokenKind::Dot, 1),
+            (b':', Some(b':'), _) => (TokenKind::DoubleColon, 2),
+            (b':', _, _) => (TokenKind::Colon, 1),
+            (b'-', Some(b'>'), _) => (TokenKind::Arrow, 2),
+            (b'-', Some(b'='), _) => (TokenKind::MinusEq, 2),
+            (b'-', _, _) => (TokenKind::Minus, 1),
+            (b'=', Some(b'>'), _) => (TokenKind::FatArrow, 2),
+            (b'=', Some(b'='), _) => (TokenKind::EqEq, 2),
+            (b'=', _, _) => (TokenKind::Eq, 1),
+            (b'!', Some(b'='), _) => (TokenKind::NotEq, 2),
+            (b'!', _, _) => {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "E0005",
+                        "unexpected '!' operator",
+                        Span::new(start, start + 1),
+                    )
+                    .with_hint("use 'not' for logical negation or '!=' for inequality"),
+                );
+                self.pos += 1;
+                return;
+            }
+            (b'<', Some(b'='), _) => (TokenKind::LtEq, 2),
+            (b'<', _, _) => (TokenKind::Lt, 1),
+            (b'>', Some(b'='), _) => (TokenKind::GtEq, 2),
+            (b'>', _, _) => (TokenKind::Gt, 1),
+            (b'+', Some(b'='), _) => (TokenKind::PlusEq, 2),
+            (b'+', _, _) => (TokenKind::Plus, 1),
+            (b'*', Some(b'='), _) => (TokenKind::StarEq, 2),
+            (b'*', _, _) => (TokenKind::Star, 1),
+            (b'/', Some(b'='), _) => (TokenKind::SlashEq, 2),
+            (b'/', _, _) => (TokenKind::Slash, 1),
+            (b'%', _, _) => (TokenKind::Percent, 1),
+            (b'?', _, _) => (TokenKind::Question, 1),
+            (b',', _, _) => (TokenKind::Comma, 1),
+            (b'(', _, _) => {
+                self.bracket_depth += 1;
+                (TokenKind::LParen, 1)
+            }
+            (b')', _, _) => {
+                self.bracket_depth = self.bracket_depth.saturating_sub(1);
+                (TokenKind::RParen, 1)
+            }
+            (b'[', _, _) => {
+                self.bracket_depth += 1;
+                (TokenKind::LBracket, 1)
+            }
+            (b']', _, _) => {
+                self.bracket_depth = self.bracket_depth.saturating_sub(1);
+                (TokenKind::RBracket, 1)
+            }
+            (b'{', _, _) => {
+                self.bracket_depth += 1;
+                (TokenKind::LBrace, 1)
+            }
+            (b'}', _, _) => {
+                self.bracket_depth = self.bracket_depth.saturating_sub(1);
+                (TokenKind::RBrace, 1)
+            }
+            _ => {
+                self.pos += 1;
+                return;
+            }
+        };
+
+        self.pos += len;
+        self.tokens
+            .push(Token::new(kind, Span::new(start, self.pos)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lexes_indentation_and_dedents() {
+        let src = "function main():\n    if true:\n        print(\"hi\")\n    return\n";
+        let tokens = lex(src).expect("should lex");
+        let kinds: Vec<TokenKind> = tokens.into_iter().map(|t| t.kind).collect();
+        assert!(kinds.contains(&TokenKind::Indent));
+        assert_eq!(kinds.iter().filter(|k| **k == TokenKind::Indent).count(), 2);
+        assert_eq!(kinds.iter().filter(|k| **k == TokenKind::Dedent).count(), 2);
+        assert_eq!(kinds.last(), Some(&TokenKind::Eof));
+    }
+
+    #[test]
+    fn rejects_tabs_and_bad_dedent() {
+        let tab_err = lex("function main():\n\tprint(\"x\")\n").unwrap_err();
+        assert_eq!(tab_err[0].code, "E0001");
+
+        let dedent_err = lex("function main():\n    let x = 1\n  let y = 2\n").unwrap_err();
+        assert_eq!(dedent_err[0].code, "E0003");
+    }
+
+    #[test]
+    fn handles_implicit_line_continuation_in_brackets() {
+        let src = "function add(\n    a: Int32,\n    b: Int32\n) -> Int32:\n    return a + b\n";
+        let tokens = lex(src).expect("should lex multiline signature");
+        let indent_count = tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Indent)
+            .count();
+        assert_eq!(indent_count, 1);
+    }
+
+    #[test]
+    fn distinguishes_range_from_float() {
+        let tokens = lex("for i in 0..10:\n    pass\n").expect("should lex range");
+        assert!(tokens.iter().any(|t| t.kind == TokenKind::DotDot));
+        assert!(!tokens
+            .iter()
+            .any(|t| matches!(t.kind, TokenKind::FloatLit(_))));
+    }
+
+    #[test]
+    fn rejects_unterminated_string_and_nul() {
+        let str_err = lex("let s = \"abc\n").unwrap_err();
+        assert_eq!(str_err[0].code, "E0004");
+
+        let nul_err = lex("let x = 1\0").unwrap_err();
+        assert_eq!(nul_err[0].code, "E0005");
+    }
+
+    #[test]
+    fn handles_crlf_and_doc_comments() {
+        let src = "## Doc line\r\n# ignored\r\nfunction f():\r\n    pass\r\n";
+        let tokens = lex(src).expect("should lex CRLF");
+        assert!(tokens
+            .iter()
+            .any(|t| t.kind == TokenKind::DocComment("Doc line".to_string())));
+    }
+}

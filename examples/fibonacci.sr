@@ -1,0 +1,16 @@
+function fib_recursive(n: Int32) -> Int32:
+    if n <= 1:
+        return n
+    return fib_recursive(n - 1) + fib_recursive(n - 2)
+
+function fib_iterative(n: Int32) -> Int32:
+    let mutable a = 0
+    let mutable b = 1
+    for _i in 0..n:
+        let next = a + b
+        a = b
+        b = next
+    return a
+
+public function main():
+    print("rec(10)={} iter(10)={}", fib_recursive(10), fib_iterative(10))

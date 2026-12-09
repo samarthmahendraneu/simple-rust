@@ -1,0 +1,12 @@
+## Demonstrates ownership and mutable borrowing without silent clones.
+function append_greeting(message: borrow mutable String):
+    message.push_str(" world")
+
+function read_length(message: borrow String) -> USize:
+    return message.len()
+
+public function main():
+    let mutable text = String.from("hello")
+    append_greeting(borrow mutable text)
+    let len = read_length(borrow text)
+    print("{} (len={})", text, len)

@@ -1,0 +1,6 @@
+public function main():
+    let a = 2 + 3 * 4 - 1
+    let b = (2 + 3) * (4 - 1)
+    let c = 17 % 5
+    let d = true and not false or false
+    print("{} {} {} {}", a, b, c, d)

@@ -1,0 +1,13 @@
+function longer[lifetime a](x: borrow lifetime a str, y: borrow lifetime a str) -> borrow lifetime a str:
+    if x.len() >= y.len():
+        return x
+    return y
+
+function push_exclaim(s: borrow mutable String):
+    s.push('!')
+
+public function main():
+    let mutable msg = String.from("rust")
+    push_exclaim(borrow mutable msg)
+    let best = longer(msg.as_str(), "py")
+    print("{}", best)

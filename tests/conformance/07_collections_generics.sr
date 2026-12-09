@@ -1,0 +1,17 @@
+import std.collections: HashMap
+
+function first_or_zero(items: borrow Vector[Int32]) -> Int32:
+    if items.is_empty():
+        return 0
+    return items[0]
+
+public function main():
+    let mutable nums = Vector[Int32]()
+    nums.push(7)
+    nums.push(9)
+
+    let mutable map = HashMap[borrow str, Int32]()
+    map.insert("alpha", 1)
+    map.insert("beta", 2)
+
+    print("{} {} {}", first_or_zero(borrow nums), nums.len(), map.len())

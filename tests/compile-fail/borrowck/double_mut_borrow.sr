@@ -1,0 +1,6 @@
+public function main():
+    let mutable s = String.from("hello")
+    let r1 = borrow mutable s
+    let r2 = borrow mutable s
+    r1.push_str("a")
+    r2.push_str("b")

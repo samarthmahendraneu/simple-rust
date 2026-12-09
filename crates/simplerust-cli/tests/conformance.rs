@@ -1,0 +1,80 @@
+use std::fs;
+use std::path::PathBuf;
+
+use simplerust_cli::run_file;
+
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .parent()
+        .expect("workspace root")
+        .to_path_buf()
+}
+
+#[test]
+fn conformance_suite_matches_expected_outputs() {
+    let dir = workspace_root().join("tests/conformance");
+    let mut entries: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("read tests/conformance")
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("sr"))
+        .collect();
+    entries.sort();
+    assert!(
+        entries.len() >= 8,
+        "expected at least 8 conformance fixtures, found {}",
+        entries.len()
+    );
+
+    for sr_path in entries {
+        let expected_path = sr_path.with_extension("expected");
+        let expected = fs::read_to_string(&expected_path).unwrap_or_else(|e| {
+            panic!("missing expected file {}: {e}", expected_path.display());
+        });
+
+        let output = run_file(&sr_path, false, &[]).unwrap_or_else(|e| {
+            panic!(
+                "conformance test {} failed to build/run:\n{e}",
+                sr_path.display()
+            );
+        });
+        assert!(
+            output.status.success(),
+            "conformance test {} exited non-zero: {}",
+            sr_path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let actual = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(
+            actual,
+            expected,
+            "stdout mismatch for {}",
+            sr_path.display()
+        );
+    }
+}
+
+#[test]
+fn all_examples_compile_and_run_cleanly() {
+    let dir = workspace_root().join("examples");
+    let mut examples: Vec<PathBuf> = fs::read_dir(&dir)
+        .expect("read examples dir")
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("sr"))
+        .collect();
+    examples.sort();
+    assert!(!examples.is_empty());
+
+    for sr_path in examples {
+        let output = run_file(&sr_path, false, &[]).unwrap_or_else(|e| {
+            panic!("example {} failed:\n{e}", sr_path.display());
+        });
+        assert!(
+            output.status.success(),
+            "example {} exited with failure: {}",
+            sr_path.display(),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}

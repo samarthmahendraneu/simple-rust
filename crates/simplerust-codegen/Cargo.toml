@@ -1,0 +1,17 @@
+[package]
+name = "simplerust-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Semantic-preserving SimpleRust-to-Rust source lowering and source map generator"
+
+[dependencies]
+simplerust-ast = { path = "../simplerust-ast" }
+simplerust-diagnostics = { path = "../simplerust-diagnostics" }
+
+[dev-dependencies]
+simplerust-lexer = { path = "../simplerust-lexer" }
+simplerust-parser = { path = "../simplerust-parser" }
+
+[lints]
+workspace = true

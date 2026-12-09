@@ -1,0 +1,21 @@
+[workspace]
+members = [
+    "crates/simplerust-diagnostics",
+    "crates/simplerust-ast",
+    "crates/simplerust-lexer",
+    "crates/simplerust-parser",
+    "crates/simplerust-codegen",
+    "crates/simplerust-reverse",
+    "crates/simplerust-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["SimpleRust Contributors"]
+repository = "https://github.com/samarthmahendraneu/simple-rust"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

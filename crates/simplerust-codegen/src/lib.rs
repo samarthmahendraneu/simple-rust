@@ -1,0 +1,867 @@
+use std::collections::HashSet;
+
+use simplerust_ast::*;
+use simplerust_diagnostics::Span;
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SourceMap {
+    /// 0-indexed vector where index `line - 1` stores the originating SimpleRust Span.
+    line_spans: Vec<Span>,
+}
+
+impl SourceMap {
+    /// Looks up the originating SimpleRust span for a 1-based generated Rust line number.
+    pub fn lookup_rust_line(&self, line: usize) -> Option<Span> {
+        if line == 0 {
+            return None;
+        }
+        self.line_spans.get(line - 1).copied()
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.line_spans.len()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodegenOutput {
+    pub rust_code: String,
+    pub source_map: SourceMap,
+}
+
+pub fn generate(program: &Program) -> CodegenOutput {
+    let mut gen = Generator::new(program);
+    gen.emit_program(program);
+    CodegenOutput {
+        rust_code: gen.buf,
+        source_map: SourceMap {
+            line_spans: gen.line_spans,
+        },
+    }
+}
+
+struct Generator {
+    buf: String,
+    line_spans: Vec<Span>,
+    indent: usize,
+    path_roots: HashSet<String>,
+    locals: Vec<HashSet<String>>,
+}
+
+impl Generator {
+    fn new(program: &Program) -> Self {
+        let mut path_roots = HashSet::new();
+        for builtin in [
+            "std", "core", "alloc", "String", "Vec", "Vector", "HashMap", "HashSet", "BTreeMap",
+            "BTreeSet", "Option", "Result", "Box", "Rc", "Arc", "File", "Path", "PathBuf", "Ok",
+            "Err", "Some", "None", "Ordering",
+        ] {
+            path_roots.insert(builtin.to_string());
+        }
+
+        for item in &program.items {
+            match &item.kind {
+                ItemKind::Import(imp) => {
+                    if let Some(alias) = &imp.alias {
+                        path_roots.insert(alias.clone());
+                    } else if imp.items.is_empty() {
+                        if let Some(last) = imp.path.last() {
+                            path_roots.insert(last.clone());
+                        }
+                    } else {
+                        for it in &imp.items {
+                            let local = it.alias.as_ref().unwrap_or(&it.name);
+                            path_roots.insert(local.clone());
+                        }
+                    }
+                }
+                ItemKind::Struct(s) => {
+                    path_roots.insert(s.name.clone());
+                }
+                ItemKind::Enum(e) => {
+                    path_roots.insert(e.name.clone());
+                }
+                ItemKind::Function(_) | ItemKind::Impl(_) => {}
+            }
+        }
+
+        Self {
+            buf: String::new(),
+            line_spans: Vec::new(),
+            indent: 0,
+            path_roots,
+            locals: Vec::new(),
+        }
+    }
+
+    fn push_scope(&mut self) {
+        self.locals.push(HashSet::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.locals.pop();
+    }
+
+    fn bind_local(&mut self, name: &str) {
+        if let Some(top) = self.locals.last_mut() {
+            top.insert(name.to_string());
+        }
+    }
+
+    fn bind_pattern(&mut self, pat: &Pattern) {
+        match &pat.kind {
+            PatternKind::Ident { name, .. } => self.bind_local(name),
+            PatternKind::Tuple(items) => {
+                for p in items {
+                    self.bind_pattern(p);
+                }
+            }
+            PatternKind::Variant { args, .. } => {
+                for p in args {
+                    self.bind_pattern(p);
+                }
+            }
+            PatternKind::Wildcard | PatternKind::Literal(_) => {}
+        }
+    }
+
+    fn is_shadowed(&self, name: &str) -> bool {
+        self.locals.iter().any(|scope| scope.contains(name))
+    }
+
+    fn is_path_root(&self, name: &str) -> bool {
+        self.path_roots.contains(name) && !self.is_shadowed(name)
+    }
+
+    fn is_static_path_expr(&self, expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Ident(name) => self.is_path_root(name),
+            ExprKind::Path(_) => true,
+            ExprKind::FieldAccess { base, .. } => self.is_static_path_expr(base),
+            _ => false,
+        }
+    }
+
+    fn write_indent(&mut self) {
+        for _ in 0..self.indent {
+            self.buf.push_str("    ");
+        }
+    }
+
+    fn push_line(&mut self, line: &str, span: Span) {
+        if !line.is_empty() {
+            self.write_indent();
+            self.buf.push_str(line);
+        }
+        self.buf.push('\n');
+        self.line_spans.push(span);
+    }
+
+    fn emit_doc_comments(&mut self, docs: &[String], span: Span) {
+        for doc in docs {
+            if doc.is_empty() {
+                self.push_line("///", span);
+            } else {
+                self.push_line(&format!("/// {doc}"), span);
+            }
+        }
+    }
+
+    fn emit_program(&mut self, program: &Program) {
+        self.push_line(
+            "// Generated by SimpleRust compiler (simplerust)",
+            Span::new(0, 0),
+        );
+        self.push_line("#![allow(unused_parens)]", Span::new(0, 0));
+        self.push_line("", Span::new(0, 0));
+
+        for (idx, item) in program.items.iter().enumerate() {
+            self.emit_item(item);
+            if idx + 1 < program.items.len() {
+                self.push_line("", item.span);
+            }
+        }
+    }
+
+    fn emit_item(&mut self, item: &Item) {
+        self.emit_doc_comments(&item.doc_comments, item.span);
+        match &item.kind {
+            ItemKind::Import(imp) => {
+                let base = imp.path.join("::");
+                if let Some(alias) = &imp.alias {
+                    self.push_line(&format!("use {base} as {alias};"), item.span);
+                } else if imp.items.is_empty() {
+                    self.push_line(&format!("use {base};"), item.span);
+                } else if imp.items.len() == 1 {
+                    let it = &imp.items[0];
+                    if let Some(alias) = &it.alias {
+                        self.push_line(&format!("use {base}::{} as {alias};", it.name), item.span);
+                    } else {
+                        self.push_line(&format!("use {base}::{};", it.name), item.span);
+                    }
+                } else {
+                    let parts: Vec<String> = imp
+                        .items
+                        .iter()
+                        .map(|it| {
+                            if let Some(alias) = &it.alias {
+                                format!("{} as {alias}", it.name)
+                            } else {
+                                it.name.clone()
+                            }
+                        })
+                        .collect();
+                    self.push_line(&format!("use {base}::{{{}}};", parts.join(", ")), item.span);
+                }
+            }
+            ItemKind::Function(func) => self.emit_function(func),
+            ItemKind::Struct(st) => self.emit_struct(st),
+            ItemKind::Enum(en) => self.emit_enum(en),
+            ItemKind::Impl(im) => self.emit_impl(im),
+        }
+    }
+
+    fn emit_generics(&self, generics: &[GenericParam]) -> String {
+        if generics.is_empty() {
+            return String::new();
+        }
+        let parts: Vec<String> = generics
+            .iter()
+            .map(|g| match &g.kind {
+                GenericParamKind::Lifetime(lt) => format!("'{lt}"),
+                GenericParamKind::Type { name, bounds } => {
+                    if bounds.is_empty() {
+                        name.clone()
+                    } else {
+                        let b: Vec<String> = bounds.iter().map(format_type).collect();
+                        format!("{name}: {}", b.join(" + "))
+                    }
+                }
+            })
+            .collect();
+        format!("<{}>", parts.join(", "))
+    }
+
+    fn emit_function(&mut self, func: &FunctionDecl) {
+        self.push_scope();
+        let vis = if func.is_public { "pub " } else { "" };
+        let gen = self.emit_generics(&func.generics);
+        let params: Vec<String> = func
+            .params
+            .iter()
+            .map(|p| match p {
+                Param::SelfParam {
+                    is_borrow,
+                    is_mutable,
+                    ..
+                } => {
+                    self.bind_local("self");
+                    match (*is_borrow, *is_mutable) {
+                        (true, true) => "&mut self".to_string(),
+                        (true, false) => "&self".to_string(),
+                        (false, true) => "mut self".to_string(),
+                        (false, false) => "self".to_string(),
+                    }
+                }
+                Param::Typed {
+                    is_mutable,
+                    name,
+                    ty,
+                    ..
+                } => {
+                    self.bind_local(name);
+                    let m = if *is_mutable { "mut " } else { "" };
+                    format!("{m}{name}: {}", format_type(ty))
+                }
+            })
+            .collect();
+
+        let ret = match &func.return_type {
+            Some(ty) => format!(" -> {}", format_type(ty)),
+            None => String::new(),
+        };
+
+        self.push_line(
+            &format!("{vis}fn {}{gen}({}){ret} {{", func.name, params.join(", ")),
+            func.span,
+        );
+        self.indent += 1;
+        for stmt in &func.body {
+            self.emit_stmt(stmt);
+        }
+        self.indent -= 1;
+        self.push_line("}", func.span);
+        self.pop_scope();
+    }
+
+    fn emit_struct(&mut self, st: &StructDecl) {
+        let vis = if st.is_public { "pub " } else { "" };
+        let gen = self.emit_generics(&st.generics);
+        self.push_line(&format!("{vis}struct {}{gen} {{", st.name), st.span);
+        self.indent += 1;
+        for field in &st.fields {
+            self.emit_doc_comments(&field.doc_comments, field.span);
+            let fvis = if field.is_public { "pub " } else { "" };
+            self.push_line(
+                &format!("{fvis}{}: {},", field.name, format_type(&field.ty)),
+                field.span,
+            );
+        }
+        self.indent -= 1;
+        self.push_line("}", st.span);
+    }
+
+    fn emit_enum(&mut self, en: &EnumDecl) {
+        let vis = if en.is_public { "pub " } else { "" };
+        let gen = self.emit_generics(&en.generics);
+        self.push_line(&format!("{vis}enum {}{gen} {{", en.name), en.span);
+        self.indent += 1;
+        for var in &en.variants {
+            self.emit_doc_comments(&var.doc_comments, var.span);
+            match &var.kind {
+                EnumVariantKind::Unit => {
+                    self.push_line(&format!("{},", var.name), var.span);
+                }
+                EnumVariantKind::Tuple(types) => {
+                    let ts: Vec<String> = types.iter().map(format_type).collect();
+                    self.push_line(&format!("{}({}),", var.name, ts.join(", ")), var.span);
+                }
+                EnumVariantKind::Struct(fields) => {
+                    self.push_line(&format!("{} {{", var.name), var.span);
+                    self.indent += 1;
+                    for field in fields {
+                        self.emit_doc_comments(&field.doc_comments, field.span);
+                        self.push_line(
+                            &format!("{}: {},", field.name, format_type(&field.ty)),
+                            field.span,
+                        );
+                    }
+                    self.indent -= 1;
+                    self.push_line("},", var.span);
+                }
+            }
+        }
+        self.indent -= 1;
+        self.push_line("}", en.span);
+    }
+
+    fn emit_impl(&mut self, im: &ImplDecl) {
+        let gen = self.emit_generics(&im.generics);
+        let target = format_type(&im.target);
+        let header = match &im.trait_ty {
+            Some(tr) => format!("impl{gen} {} for {target} {{", format_type(tr)),
+            None => format!("impl{gen} {target} {{"),
+        };
+        self.push_line(&header, im.span);
+        self.indent += 1;
+        for (idx, method) in im.methods.iter().enumerate() {
+            self.emit_item(method);
+            if idx + 1 < im.methods.len() {
+                self.push_line("", method.span);
+            }
+        }
+        self.indent -= 1;
+        self.push_line("}", im.span);
+    }
+
+    fn emit_stmt(&mut self, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::Let {
+                is_mutable,
+                pattern,
+                ty,
+                value,
+            } => {
+                let mut_kw = if *is_mutable { "mut " } else { "" };
+                let pat_str = self.format_pattern(pattern);
+                let ty_str = match ty {
+                    Some(t) => format!(": {}", format_type(t)),
+                    None => String::new(),
+                };
+                let val_str = self.format_expr(value);
+                self.bind_pattern(pattern);
+                self.push_line(
+                    &format!("let {mut_kw}{pat_str}{ty_str} = {val_str};"),
+                    stmt.span,
+                );
+            }
+            StmtKind::Assign { target, op, value } => {
+                let op_str = match op {
+                    AssignOp::Assign => "=",
+                    AssignOp::AddAssign => "+=",
+                    AssignOp::SubAssign => "-=",
+                    AssignOp::MulAssign => "*=",
+                    AssignOp::DivAssign => "/=",
+                };
+                self.push_line(
+                    &format!(
+                        "{} {op_str} {};",
+                        self.format_expr(target),
+                        self.format_expr(value)
+                    ),
+                    stmt.span,
+                );
+            }
+            StmtKind::Return(opt) => match opt {
+                Some(expr) => {
+                    self.push_line(&format!("return {};", self.format_expr(expr)), stmt.span);
+                }
+                None => self.push_line("return;", stmt.span),
+            },
+            StmtKind::If {
+                branches,
+                else_branch,
+            } => {
+                for (idx, (cond, body)) in branches.iter().enumerate() {
+                    let kw = if idx == 0 { "if" } else { "} else if" };
+                    self.push_line(&format!("{kw} {} {{", self.format_expr(cond)), cond.span);
+                    self.indent += 1;
+                    self.push_scope();
+                    for s in body {
+                        self.emit_stmt(s);
+                    }
+                    self.pop_scope();
+                    self.indent -= 1;
+                }
+                if let Some(else_body) = else_branch {
+                    self.push_line("} else {", stmt.span);
+                    self.indent += 1;
+                    self.push_scope();
+                    for s in else_body {
+                        self.emit_stmt(s);
+                    }
+                    self.pop_scope();
+                    self.indent -= 1;
+                }
+                self.push_line("}", stmt.span);
+            }
+            StmtKind::While { cond, body } => {
+                self.push_line(&format!("while {} {{", self.format_expr(cond)), stmt.span);
+                self.indent += 1;
+                self.push_scope();
+                for s in body {
+                    self.emit_stmt(s);
+                }
+                self.pop_scope();
+                self.indent -= 1;
+                self.push_line("}", stmt.span);
+            }
+            StmtKind::Loop { body } => {
+                self.push_line("loop {", stmt.span);
+                self.indent += 1;
+                self.push_scope();
+                for s in body {
+                    self.emit_stmt(s);
+                }
+                self.pop_scope();
+                self.indent -= 1;
+                self.push_line("}", stmt.span);
+            }
+            StmtKind::For {
+                pattern,
+                iter,
+                body,
+            } => {
+                let pat_str = self.format_pattern(pattern);
+                let iter_str = self.format_expr(iter);
+                self.push_line(&format!("for {pat_str} in {iter_str} {{"), stmt.span);
+                self.indent += 1;
+                self.push_scope();
+                self.bind_pattern(pattern);
+                for s in body {
+                    self.emit_stmt(s);
+                }
+                self.pop_scope();
+                self.indent -= 1;
+                self.push_line("}", stmt.span);
+            }
+            StmtKind::Match { expr, arms } => {
+                self.push_line(&format!("match {} {{", self.format_expr(expr)), stmt.span);
+                self.indent += 1;
+                for arm in arms {
+                    self.push_scope();
+                    self.bind_pattern(&arm.pattern);
+                    let pat_str = self.format_pattern(&arm.pattern);
+                    let guard_str = match &arm.guard {
+                        Some(g) => format!(" if {}", self.format_expr(g)),
+                        None => String::new(),
+                    };
+                    self.push_line(&format!("{pat_str}{guard_str} => {{"), arm.span);
+                    self.indent += 1;
+                    for s in &arm.body {
+                        self.emit_stmt(s);
+                    }
+                    self.pop_scope();
+                    self.indent -= 1;
+                    self.push_line("}", arm.span);
+                }
+                self.indent -= 1;
+                self.push_line("}", stmt.span);
+            }
+            StmtKind::Break => self.push_line("break;", stmt.span),
+            StmtKind::Continue => self.push_line("continue;", stmt.span),
+            StmtKind::Pass => self.push_line("// pass", stmt.span),
+            StmtKind::Expr(expr) => {
+                self.push_line(&format!("{};", self.format_expr(expr)), stmt.span);
+            }
+        }
+    }
+
+    fn format_pattern(&self, pat: &Pattern) -> String {
+        match &pat.kind {
+            PatternKind::Wildcard => "_".to_string(),
+            PatternKind::Ident { is_mutable, name } => {
+                if *is_mutable {
+                    format!("mut {name}")
+                } else {
+                    name.clone()
+                }
+            }
+            PatternKind::Tuple(items) => {
+                let parts: Vec<String> = items.iter().map(|p| self.format_pattern(p)).collect();
+                format!("({})", parts.join(", "))
+            }
+            PatternKind::Literal(expr) => self.format_expr(expr),
+            PatternKind::Variant { path, args } => {
+                let p = path.join("::");
+                if args.is_empty() {
+                    p
+                } else {
+                    let a: Vec<String> = args.iter().map(|arg| self.format_pattern(arg)).collect();
+                    format!("{p}({})", a.join(", "))
+                }
+            }
+        }
+    }
+
+    fn format_expr(&self, expr: &Expr) -> String {
+        match &expr.kind {
+            ExprKind::IntLit(v) | ExprKind::FloatLit(v) => v.clone(),
+            ExprKind::BoolLit(b) => b.to_string(),
+            ExprKind::StringLit(s) => format_rust_string_literal(s),
+            ExprKind::CharLit(c) => format!("'{c}'"),
+            ExprKind::Ident(name) => map_type_name(name).to_string(),
+            ExprKind::Path(segs) => segs
+                .iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    if i == 0 && segs.len() == 1 {
+                        map_type_name(s).to_string()
+                    } else {
+                        s.clone()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("::"),
+            ExprKind::Borrow { is_mutable, expr } => {
+                let kw = if *is_mutable { "&mut " } else { "&" };
+                format!("{kw}{}", self.format_expr(expr))
+            }
+            ExprKind::Try(inner) => match &inner.kind {
+                ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Range { .. } => {
+                    format!("({})?", self.format_expr(inner))
+                }
+                _ => format!("{}?", self.format_expr(inner)),
+            },
+            ExprKind::Unary { op, expr } => {
+                let op_str = match op {
+                    UnaryOp::Neg => "-",
+                    UnaryOp::Not => "!",
+                    UnaryOp::Deref => "*",
+                };
+                match &expr.kind {
+                    ExprKind::Binary { .. } | ExprKind::Range { .. } => {
+                        format!("{op_str}({})", self.format_expr(expr))
+                    }
+                    _ => format!("{op_str}{}", self.format_expr(expr)),
+                }
+            }
+            ExprKind::Binary { left, op, right } => {
+                let op_str = match op {
+                    BinaryOp::Add => "+",
+                    BinaryOp::Sub => "-",
+                    BinaryOp::Mul => "*",
+                    BinaryOp::Div => "/",
+                    BinaryOp::Mod => "%",
+                    BinaryOp::Eq => "==",
+                    BinaryOp::Ne => "!=",
+                    BinaryOp::Lt => "<",
+                    BinaryOp::Le => "<=",
+                    BinaryOp::Gt => ">",
+                    BinaryOp::Ge => ">=",
+                    BinaryOp::And => "&&",
+                    BinaryOp::Or => "||",
+                };
+                format!(
+                    "{} {op_str} {}",
+                    self.format_expr_with_parens(left, *op, true),
+                    self.format_expr_with_parens(right, *op, false)
+                )
+            }
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let op = if *inclusive { "..=" } else { ".." };
+                format!("{}{op}{}", self.format_expr(start), self.format_expr(end))
+            }
+            ExprKind::Call {
+                callee,
+                type_args,
+                args,
+            } => {
+                if type_args.is_empty() {
+                    if let ExprKind::Ident(name) = &callee.kind {
+                        if name == "print" || name == "eprint" {
+                            let macro_name = if name == "print" {
+                                "println!"
+                            } else {
+                                "eprintln!"
+                            };
+                            return self.format_print_macro(macro_name, args);
+                        }
+                    }
+                }
+                let callee_str = self.format_expr(callee);
+                let arg_strs: Vec<String> = args.iter().map(|a| self.format_expr(a)).collect();
+                if type_args.is_empty() {
+                    format!("{callee_str}({})", arg_strs.join(", "))
+                } else {
+                    let t_strs: Vec<String> = type_args.iter().map(format_type).collect();
+                    if args.is_empty() {
+                        format!("{callee_str}::<{}>::new()", t_strs.join(", "))
+                    } else {
+                        format!(
+                            "{callee_str}::<{}>({})",
+                            t_strs.join(", "),
+                            arg_strs.join(", ")
+                        )
+                    }
+                }
+            }
+            ExprKind::FieldAccess { base, field } => {
+                let base_str = self.format_expr(base);
+                if self.is_static_path_expr(base) {
+                    format!("{base_str}::{field}")
+                } else {
+                    format!("{base_str}.{field}")
+                }
+            }
+            ExprKind::Index { base, index } => {
+                format!("{}[{}]", self.format_expr(base), self.format_expr(index))
+            }
+            ExprKind::Tuple(items) => {
+                if items.len() == 1 {
+                    format!("({},)", self.format_expr(&items[0]))
+                } else {
+                    let parts: Vec<String> = items.iter().map(|i| self.format_expr(i)).collect();
+                    format!("({})", parts.join(", "))
+                }
+            }
+            ExprKind::Array(items) => {
+                let parts: Vec<String> = items.iter().map(|i| self.format_expr(i)).collect();
+                format!("[{}]", parts.join(", "))
+            }
+            ExprKind::StructInit { path, fields } => {
+                let p = path.join("::");
+                let f_strs: Vec<String> = fields
+                    .iter()
+                    .map(|(k, v)| format!("{k}: {}", self.format_expr(v)))
+                    .collect();
+                format!("{p} {{ {} }}", f_strs.join(", "))
+            }
+            ExprKind::Group(inner) => format!("({})", self.format_expr(inner)),
+        }
+    }
+
+    fn format_expr_with_parens(&self, expr: &Expr, parent_op: BinaryOp, is_left: bool) -> String {
+        if let ExprKind::Binary { op, .. } = &expr.kind {
+            let parent_prec = precedence(parent_op);
+            let child_prec = precedence(*op);
+            let needs_parens = child_prec < parent_prec || (!is_left && child_prec == parent_prec);
+            if needs_parens {
+                return format!("({})", self.format_expr(expr));
+            }
+        }
+        self.format_expr(expr)
+    }
+
+    fn format_print_macro(&self, macro_name: &str, args: &[Expr]) -> String {
+        if args.is_empty() {
+            return format!("{macro_name}()");
+        }
+        if let ExprKind::StringLit(_) = &args[0].kind {
+            let parts: Vec<String> = args.iter().map(|a| self.format_expr(a)).collect();
+            return format!("{macro_name}({})", parts.join(", "));
+        }
+        let placeholders = vec!["{}"; args.len()].join(" ");
+        let formatted_args: Vec<String> = args.iter().map(|a| self.format_expr(a)).collect();
+        format!(
+            "{macro_name}(\"{placeholders}\", {})",
+            formatted_args.join(", ")
+        )
+    }
+}
+
+fn format_type(ty: &Type) -> String {
+    match &ty.kind {
+        TypeKind::Unit => "()".to_string(),
+        TypeKind::Slice(inner) => format!("[{}]", format_type(inner)),
+        TypeKind::Tuple(items) => {
+            if items.len() == 1 {
+                format!("({},)", format_type(&items[0]))
+            } else {
+                let parts: Vec<String> = items.iter().map(format_type).collect();
+                format!("({})", parts.join(", "))
+            }
+        }
+        TypeKind::Borrow {
+            lifetime,
+            is_mutable,
+            inner,
+        } => {
+            let lt = match lifetime {
+                Some(l) => format!("'{l} "),
+                None => String::new(),
+            };
+            let mut_kw = if *is_mutable { "mut " } else { "" };
+            format!("&{lt}{mut_kw}{}", format_type(inner))
+        }
+        TypeKind::Named { path, args } => {
+            let mapped_path = if path.len() == 1 {
+                map_type_name(&path[0]).to_string()
+            } else {
+                path.join("::")
+            };
+            if args.is_empty() {
+                mapped_path
+            } else {
+                let a: Vec<String> = args.iter().map(format_type).collect();
+                format!("{mapped_path}<{}>", a.join(", "))
+            }
+        }
+    }
+}
+
+fn map_type_name(name: &str) -> &str {
+    match name {
+        "Int8" => "i8",
+        "Int16" => "i16",
+        "Int32" => "i32",
+        "Int64" => "i64",
+        "Int128" => "i128",
+        "ISize" => "isize",
+        "UInt8" => "u8",
+        "UInt16" => "u16",
+        "UInt32" => "u32",
+        "UInt64" => "u64",
+        "UInt128" => "u128",
+        "USize" => "usize",
+        "Float32" => "f32",
+        "Float64" => "f64",
+        "Bool" => "bool",
+        "Char" => "char",
+        "Vector" => "Vec",
+        other => other,
+    }
+}
+
+fn precedence(op: BinaryOp) -> u8 {
+    match op {
+        BinaryOp::Or => 1,
+        BinaryOp::And => 2,
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
+            3
+        }
+        BinaryOp::Add | BinaryOp::Sub => 4,
+        BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => 5,
+    }
+}
+
+fn format_rust_string_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use simplerust_lexer::lex;
+    use simplerust_parser::parse;
+
+    #[test]
+    fn lowers_hashmap_and_borrowing_faithfully() {
+        let src = "\
+import std.collections: HashMap
+
+function update(msg: borrow mutable String):
+    msg.push_str(\"!\")
+
+public function main():
+    let mutable users = HashMap[String, Int32]()
+    users.insert(String.from(\"Alice\"), 25)
+    let mutable s = String.from(\"hi\")
+    update(borrow mutable s)
+    print(\"{} {}\", s, users.len())
+";
+        let tokens = lex(src).expect("lex");
+        let prog = parse(&tokens).expect("parse");
+        let out = generate(&prog);
+        assert!(out.rust_code.contains("use std::collections::HashMap;"));
+        assert!(out.rust_code.contains("fn update(msg: &mut String)"));
+        assert!(out
+            .rust_code
+            .contains("let mut users = HashMap::<String, i32>::new();"));
+        assert!(out.rust_code.contains("String::from(\"Alice\")"));
+        assert!(out.rust_code.contains("update(&mut s);"));
+        assert!(out
+            .rust_code
+            .contains("println!(\"{} {}\", s, users.len());"));
+        assert!(out.source_map.lookup_rust_line(4).is_some());
+    }
+
+    #[test]
+    fn local_variable_shadows_module_name() {
+        let src = "\
+import std.fs
+
+function demo(fs: borrow str) -> USize:
+    return fs.len()
+";
+        let tokens = lex(src).expect("lex");
+        let prog = parse(&tokens).expect("parse");
+        let out = generate(&prog);
+        assert!(out.rust_code.contains("return fs.len();"));
+        assert!(!out.rust_code.contains("fs::len()"));
+    }
+
+    #[test]
+    fn never_silently_allocates_strings_or_arrays() {
+        let src = "\
+function check():
+    let s = \"literal\"
+    let arr = [1, 2, 3]
+";
+        let tokens = lex(src).expect("lex");
+        let prog = parse(&tokens).expect("parse");
+        let out = generate(&prog);
+        assert!(out.rust_code.contains("let s = \"literal\";"));
+        assert!(!out.rust_code.contains("to_string"));
+        assert!(out.rust_code.contains("let arr = [1, 2, 3];"));
+        assert!(!out.rust_code.contains("vec!"));
+    }
+}

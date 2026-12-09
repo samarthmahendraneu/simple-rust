@@ -1,0 +1,22 @@
+enum Event:
+    Number(Int32)
+    Pair(Int32, Int32)
+    Stop
+
+function classify(ev: borrow Event) -> Int32:
+    match ev:
+        case Event.Number(x) if *x > 10:
+            return *x
+        case Event.Number(x):
+            return *x * 2
+        case Event.Pair(a, b):
+            return *a + *b
+        case _:
+            return -1
+
+public function main():
+    let a = Event.Number(15)
+    let b = Event.Number(4)
+    let c = Event.Pair(3, 7)
+    let d = Event.Stop
+    print("{} {} {} {}", classify(borrow a), classify(borrow b), classify(borrow c), classify(borrow d))

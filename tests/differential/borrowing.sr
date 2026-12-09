@@ -1,0 +1,17 @@
+function double_in_place(v: borrow mutable Vector[Int32]):
+    for i in 0..v.len():
+        v[i] *= 2
+
+function sum_slice(v: borrow Vector[Int32]) -> Int32:
+    let mutable total = 0
+    for item in v:
+        total += *item
+    return total
+
+public function main():
+    let mutable nums = Vector[Int32]()
+    nums.push(1)
+    nums.push(2)
+    nums.push(3)
+    double_in_place(borrow mutable nums)
+    print("sum={}", sum_slice(borrow nums))

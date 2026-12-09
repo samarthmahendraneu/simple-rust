@@ -1,0 +1,16 @@
+function step_one(x: Int32) -> Result[Int32, borrow lifetime static str]:
+    if x < 0:
+        return Err("neg")
+    return Ok(x + 1)
+
+function step_two(x: Int32) -> Result[Int32, borrow lifetime static str]:
+    let v = try step_one(x)
+    return Ok(v * 10)
+
+public function main():
+    for input in [-1, 0, 5]:
+        match step_two(input):
+            case Ok(val):
+                print("ok={}", val)
+            case Err(msg):
+                print("err={}", msg)

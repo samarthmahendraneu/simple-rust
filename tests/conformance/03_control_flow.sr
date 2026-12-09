@@ -1,0 +1,23 @@
+public function main():
+    let mutable sum = 0
+    for i in 1..=5:
+        if i == 3:
+            continue
+        sum += i
+
+    let mutable n = 0
+    while n < 3:
+        n += 1
+
+    let mutable k = 0
+    loop:
+        k += 10
+        if k >= 20:
+            break
+
+    if sum == 12 and n == 3 and k == 20:
+        print("ok: {} {} {}", sum, n, k)
+    elif sum > 0:
+        print("partial")
+    else:
+        print("fail")

@@ -1,0 +1,18 @@
+struct Accumulator:
+    total: Int32
+
+implement Accumulator:
+    function new() -> Accumulator:
+        return Accumulator { total: 0 }
+
+    function add(borrow mutable self, n: Int32):
+        self.total += n
+
+    function get(borrow self) -> Int32:
+        return self.total
+
+public function main():
+    let mutable acc = Accumulator.new()
+    acc.add(10)
+    acc.add(25)
+    print("total={}", acc.get())

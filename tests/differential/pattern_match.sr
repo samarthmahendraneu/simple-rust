@@ -1,0 +1,15 @@
+enum Shape:
+    Circle(Int32)
+    Rect(Int32, Int32)
+
+function rough_area(s: borrow Shape) -> Int32:
+    match s:
+        case Shape.Circle(r):
+            return 3 * (*r) * (*r)
+        case Shape.Rect(w, h):
+            return (*w) * (*h)
+
+public function main():
+    let c = Shape.Circle(4)
+    let r = Shape.Rect(5, 6)
+    print("{} {}", rough_area(borrow c), rough_area(borrow r))

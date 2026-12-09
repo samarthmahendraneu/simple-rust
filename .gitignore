@@ -1,0 +1,6 @@
+/target
+*.out
+*.exe
+.DS_Store
+**/*.rs.bk
+simplerust_tmp_*

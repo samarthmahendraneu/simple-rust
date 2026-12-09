@@ -1,0 +1,3 @@
+## Minimal SimpleRust Hello World program.
+public function main():
+    print("Hello, SimpleRust!")

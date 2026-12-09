@@ -1,0 +1,237 @@
+use std::env;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use simplerust_cli::{build_file, check_file, convert_file, new_project, run_file, transpile_file};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+fn print_help() {
+    println!(
+        "\
+simplerust {VERSION} — Rust's power. Python's readability.
+
+USAGE:
+    simplerust <COMMAND> [OPTIONS]
+
+COMMANDS:
+    transpile <file.sr> [-o <out.rs>]            Lower SimpleRust to Rust source
+    check <file.sr>                              Type-check and borrow-check via rustc
+    build <file.sr> [-o <out>] [--release]       Build native executable
+    run <file.sr> [--release] [-- <args>...]     Build and run executable
+    new <project_name>                           Scaffold a new SimpleRust project
+    convert <file.rs> [-o <out.sr>]              Convert Rust subset to SimpleRust
+    --help, -h                                   Show this help message
+    --version, -V                                Show version"
+    );
+}
+
+fn default_bin_path(input: &Path) -> PathBuf {
+    let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("a");
+    PathBuf::from(format!("{stem}.out"))
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() || matches!(args[0].as_str(), "--help" | "-h" | "help") {
+        print_help();
+        return ExitCode::SUCCESS;
+    }
+    if matches!(args[0].as_str(), "--version" | "-V") {
+        println!("simplerust {VERSION}");
+        return ExitCode::SUCCESS;
+    }
+
+    match args[0].as_str() {
+        "transpile" => {
+            if args.len() < 2 {
+                eprintln!("error: missing input file for 'transpile'");
+                return ExitCode::FAILURE;
+            }
+            let input = Path::new(&args[1]);
+            let mut out: Option<&Path> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" if i + 1 < args.len() => {
+                        out = Some(Path::new(&args[i + 1]));
+                        i += 2;
+                    }
+                    "-o" => {
+                        eprintln!("error: missing output path after '-o'");
+                        return ExitCode::FAILURE;
+                    }
+                    other => {
+                        eprintln!("error: unknown option '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            match transpile_file(input, out) {
+                Ok(rust_code) => {
+                    if out.is_none() {
+                        print!("{rust_code}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "check" => {
+            if args.len() < 2 {
+                eprintln!("error: missing input file for 'check'");
+                return ExitCode::FAILURE;
+            }
+            match check_file(Path::new(&args[1])) {
+                Ok(()) => {
+                    println!("check passed: {}", args[1]);
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "build" => {
+            if args.len() < 2 {
+                eprintln!("error: missing input file for 'build'");
+                return ExitCode::FAILURE;
+            }
+            let input = Path::new(&args[1]);
+            let mut out: Option<PathBuf> = None;
+            let mut release = false;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" if i + 1 < args.len() => {
+                        out = Some(PathBuf::from(&args[i + 1]));
+                        i += 2;
+                    }
+                    "--release" => {
+                        release = true;
+                        i += 1;
+                    }
+                    other => {
+                        eprintln!("error: unknown option '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            let out_bin = out.unwrap_or_else(|| default_bin_path(input));
+            match build_file(input, &out_bin, release) {
+                Ok(()) => {
+                    println!("built: {}", out_bin.display());
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "run" => {
+            if args.len() < 2 {
+                eprintln!("error: missing input file for 'run'");
+                return ExitCode::FAILURE;
+            }
+            let input = Path::new(&args[1]);
+            let mut release = false;
+            let mut passthrough = Vec::new();
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--release" => {
+                        release = true;
+                        i += 1;
+                    }
+                    "--" => {
+                        passthrough.extend_from_slice(&args[i + 1..]);
+                        break;
+                    }
+                    other => {
+                        eprintln!("error: unknown option '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            match run_file(input, release, &passthrough) {
+                Ok(output) => {
+                    let _ = io::stdout().write_all(&output.stdout);
+                    let _ = io::stderr().write_all(&output.stderr);
+                    if output.status.success() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    }
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "new" => {
+            if args.len() < 2 {
+                eprintln!("error: missing project name for 'new'");
+                return ExitCode::FAILURE;
+            }
+            match new_project(Path::new("."), &args[1]) {
+                Ok(dir) => {
+                    println!("created SimpleRust project at '{}'", dir.display());
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "convert" => {
+            if args.len() < 2 {
+                eprintln!("error: missing input file for 'convert'");
+                return ExitCode::FAILURE;
+            }
+            let input = Path::new(&args[1]);
+            let mut out: Option<&Path> = None;
+            let mut i = 2;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" if i + 1 < args.len() => {
+                        out = Some(Path::new(&args[i + 1]));
+                        i += 2;
+                    }
+                    "-o" => {
+                        eprintln!("error: missing output path after '-o'");
+                        return ExitCode::FAILURE;
+                    }
+                    other => {
+                        eprintln!("error: unknown option '{other}'");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+            match convert_file(input, out) {
+                Ok(sr) => {
+                    if out.is_none() {
+                        print!("{sr}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        other => {
+            eprintln!("error: unknown command '{other}'");
+            print_help();
+            ExitCode::FAILURE
+        }
+    }
+}

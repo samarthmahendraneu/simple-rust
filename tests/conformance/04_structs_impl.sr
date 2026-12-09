@@ -1,0 +1,17 @@
+struct Rect:
+    w: Int32
+    h: Int32
+
+implement Rect:
+    function area(borrow self) -> Int32:
+        return self.w * self.h
+
+    function scale(borrow mutable self, factor: Int32):
+        self.w *= factor
+        self.h *= factor
+
+public function main():
+    let mutable r = Rect { w: 3, h: 4 }
+    let before = r.area()
+    r.scale(2)
+    print("{} {}", before, r.area())

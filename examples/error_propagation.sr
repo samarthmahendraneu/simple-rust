@@ -1,0 +1,22 @@
+## Demonstrates error propagation with `try` (lowering to Rust `?`).
+function parse_positive(n: Int32) -> Result[Int32, borrow lifetime static str]:
+    if n <= 0:
+        return Err("number must be positive")
+    return Ok(n)
+
+function double_positive(n: Int32) -> Result[Int32, borrow lifetime static str]:
+    let valid = try parse_positive(n)
+    return Ok(valid * 2)
+
+public function main():
+    match double_positive(21):
+        case Ok(v):
+            print("ok: {}", v)
+        case Err(msg):
+            print("err: {}", msg)
+
+    match double_positive(-3):
+        case Ok(v):
+            print("ok: {}", v)
+        case Err(msg):
+            print("err: {}", msg)

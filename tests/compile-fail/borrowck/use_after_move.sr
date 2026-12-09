@@ -1,0 +1,7 @@
+function consume(s: String):
+    print("{}", s)
+
+public function main():
+    let s = String.from("owned")
+    consume(s)
+    print("{}", s)
