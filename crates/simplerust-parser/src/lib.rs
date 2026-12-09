@@ -200,9 +200,27 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
+            TokenKind::Module => {
+                let decl = self.parse_module(false, start)?;
+                let span = decl.span;
+                Some(Item {
+                    doc_comments,
+                    kind: ItemKind::Module(decl),
+                    span,
+                })
+            }
             TokenKind::Public => {
                 self.advance();
                 match self.peek_kind() {
+                    TokenKind::Module => {
+                        let decl = self.parse_module(true, start)?;
+                        let span = decl.span;
+                        Some(Item {
+                            doc_comments,
+                            kind: ItemKind::Module(decl),
+                            span,
+                        })
+                    }
                     TokenKind::Function => {
                         let decl = self.parse_function(true, start)?;
                         let span = decl.span;
@@ -234,7 +252,7 @@ impl<'a> Parser<'a> {
                         let span = self.peek().span;
                         self.diagnostics.push(Diagnostic::error(
                             "E0103",
-                            "expected 'function', 'struct', or 'enum' after 'public'",
+                            "expected 'function', 'struct', 'enum', or 'module' after 'public'",
                             span,
                         ));
                         None
@@ -286,6 +304,17 @@ impl<'a> Parser<'a> {
                 None
             }
         }
+    }
+
+    fn parse_module(&mut self, is_public: bool, start: Span) -> Option<ModuleDecl> {
+        self.advance(); // 'module'
+        let (name, end) = self.expect_ident("expected module name after 'module'")?;
+        self.expect_newline_or_eof();
+        Some(ModuleDecl {
+            is_public,
+            name,
+            span: start.merge(end),
+        })
     }
 
     fn parse_import(&mut self) -> Option<ImportDecl> {

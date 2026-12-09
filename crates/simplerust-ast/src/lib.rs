@@ -15,10 +15,18 @@ pub struct Item {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ItemKind {
     Import(ImportDecl),
+    Module(ModuleDecl),
     Function(FunctionDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
     Impl(ImplDecl),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleDecl {
+    pub is_public: bool,
+    pub name: String,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

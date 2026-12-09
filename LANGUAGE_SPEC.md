@@ -32,6 +32,7 @@ This specification defines the currently implemented syntax and exact Rust lower
 | `trait` | `trait` | Reserved keyword (full `trait` definitions planned in Phase 3) |
 | `dynamic` | `dyn` | Reserved keyword (trait objects planned in Phase 3) |
 | `import` | `use` | Module/item import |
+| `module` | `mod` | Submodule declaration (resolves `<name>.sr` or `<name>/mod.sr`) |
 | `as` | `as` | Import aliasing or type cast |
 | `try expr` | `expr?` | Fallible error propagation |
 | `and` / `or` / `not` | `&&` / `\|\|` / `!` | Logical operators |

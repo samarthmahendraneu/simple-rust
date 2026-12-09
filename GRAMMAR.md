@@ -6,11 +6,13 @@ This document defines the exact grammar accepted by `simplerust-parser` in v0.1.
 Program         ::= (DocComment? Item | NEWLINE)* EOF ;
 
 Item            ::= ImportStmt
+                  | ModuleDecl
                   | FunctionDecl
                   | StructDecl
                   | EnumDecl
                   | ImplDecl ;
 
+ModuleDecl      ::= "public"? "module" IDENT NEWLINE ;
 ImportStmt      ::= "import" ModulePath ( "as" IDENT | ":" ImportItem ("," ImportItem)* )? NEWLINE ;
 ImportItem      ::= IDENT ("as" IDENT)? ;
 ModulePath      ::= IDENT (("." | "::") IDENT)* ;

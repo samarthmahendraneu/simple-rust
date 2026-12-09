@@ -75,6 +75,9 @@ impl Generator {
                         }
                     }
                 }
+                ItemKind::Module(m) => {
+                    path_roots.insert(m.name.clone());
+                }
                 ItemKind::Struct(s) => {
                     path_roots.insert(s.name.clone());
                 }
@@ -213,6 +216,10 @@ impl Generator {
                         .collect();
                     self.push_line(&format!("use {base}::{{{}}};", parts.join(", ")), item.span);
                 }
+            }
+            ItemKind::Module(m) => {
+                let vis = if m.is_public { "pub " } else { "" };
+                self.push_line(&format!("{vis}mod {};", m.name), item.span);
             }
             ItemKind::Function(func) => self.emit_function(func),
             ItemKind::Struct(st) => self.emit_struct(st),

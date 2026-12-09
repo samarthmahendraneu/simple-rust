@@ -1,8 +1,10 @@
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use simplerust_ast::{ItemKind, Program};
 use simplerust_codegen::{generate, CodegenOutput, SourceMap};
 use simplerust_diagnostics::SourceFile;
 use simplerust_lexer::lex;
@@ -33,8 +35,33 @@ impl Drop for TempFile {
     }
 }
 
-/// Compiles SimpleRust source code into Rust code + a line-level SourceMap.
-pub fn compile_source(name: &str, source: &str) -> Result<CodegenOutput, String> {
+/// RAII guard for unique temporary directories in `std::env::temp_dir()`.
+pub struct TempDir {
+    pub path: PathBuf,
+}
+
+impl TempDir {
+    pub fn new(prefix: &str) -> Result<Self, String> {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("simplerust_{prefix}_{pid}_{id}"));
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("failed to create temp directory '{}': {e}", dir.display()))?;
+        Ok(Self { path: dir })
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Parses and lowers SimpleRust source code, returning both AST and CodegenOutput.
+pub fn compile_source_with_ast(
+    name: &str,
+    source: &str,
+) -> Result<(Program, CodegenOutput), String> {
     let source_file = SourceFile::new(name, source);
     let tokens = lex(source).map_err(|diags| {
         diags
@@ -50,7 +77,117 @@ pub fn compile_source(name: &str, source: &str) -> Result<CodegenOutput, String>
             .collect::<Vec<_>>()
             .join("\n\n")
     })?;
-    Ok(generate(&program))
+    let codegen = generate(&program);
+    Ok((program, codegen))
+}
+
+/// Compiles SimpleRust source code into Rust code + a line-level SourceMap.
+pub fn compile_source(name: &str, source: &str) -> Result<CodegenOutput, String> {
+    compile_source_with_ast(name, source).map(|(_, out)| out)
+}
+
+struct TranspiledFile {
+    rs_path: PathBuf,
+    sr_name: String,
+    sr_file: SourceFile,
+    source_map: SourceMap,
+}
+
+fn transpile_module_tree(
+    sr_path: &Path,
+    rs_out: &Path,
+    visited: &mut HashSet<PathBuf>,
+    mappings: &mut Vec<TranspiledFile>,
+) -> Result<(), String> {
+    let canonical = fs::canonicalize(sr_path).unwrap_or_else(|_| sr_path.to_path_buf());
+    if !visited.insert(canonical) {
+        return Err(format!(
+            "circular module dependency detected at '{}'",
+            sr_path.display()
+        ));
+    }
+    let source = fs::read_to_string(sr_path)
+        .map_err(|e| format!("failed to read '{}': {e}", sr_path.display()))?;
+    let sr_name = sr_path.display().to_string();
+    let sr_file = SourceFile::new(&sr_name, &source);
+    let (program, compiled) = compile_source_with_ast(&sr_name, &source)?;
+
+    if let Some(parent) = rs_out.parent() {
+        fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "failed to create output directory '{}': {e}",
+                parent.display()
+            )
+        })?;
+    }
+    fs::write(rs_out, &compiled.rust_code)
+        .map_err(|e| format!("failed to write '{}': {e}", rs_out.display()))?;
+    mappings.push(TranspiledFile {
+        rs_path: rs_out.to_path_buf(),
+        sr_name,
+        sr_file,
+        source_map: compiled.source_map,
+    });
+
+    let sr_parent = sr_path.parent().unwrap_or_else(|| Path::new("."));
+    let rs_parent = rs_out.parent().unwrap_or_else(|| Path::new("."));
+    let is_mod_rs = sr_path.file_stem().and_then(|s| s.to_str()) == Some("mod");
+    let stem_dir = sr_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| sr_parent.join(s));
+    let rs_sub_dir = rs_out
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(|s| rs_parent.join(s));
+
+    for item in &program.items {
+        if let ItemKind::Module(m) = &item.kind {
+            let mut candidates = vec![
+                (
+                    sr_parent.join(format!("{}.sr", m.name)),
+                    rs_parent.join(format!("{}.rs", m.name)),
+                ),
+                (
+                    sr_parent.join(&m.name).join("mod.sr"),
+                    rs_parent.join(&m.name).join("mod.rs"),
+                ),
+            ];
+            if !is_mod_rs {
+                if let (Some(sd), Some(rd)) = (&stem_dir, &rs_sub_dir) {
+                    candidates.push((
+                        sd.join(format!("{}.sr", m.name)),
+                        rd.join(format!("{}.rs", m.name)),
+                    ));
+                    candidates.push((
+                        sd.join(&m.name).join("mod.sr"),
+                        rd.join(&m.name).join("mod.rs"),
+                    ));
+                }
+            }
+            if let Some((child_sr, child_rs)) = candidates.into_iter().find(|(p, _)| p.exists()) {
+                transpile_module_tree(&child_sr, &child_rs, visited, mappings)?;
+            } else {
+                return Err(format!(
+                    "module '{}' declared in '{}' not found (expected '{}.sr' or '{}/mod.sr')",
+                    m.name,
+                    sr_path.display(),
+                    sr_parent.join(&m.name).display(),
+                    sr_parent.join(&m.name).display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remap_multi_file_diagnostics(stderr: &str, mappings: &[TranspiledFile]) -> String {
+    let mut current = stderr.to_string();
+    for m in mappings {
+        current =
+            remap_rustc_diagnostics(&current, &m.rs_path, &m.sr_name, &m.sr_file, &m.source_map);
+    }
+    current
 }
 
 /// Transpiles a `.sr` file to Rust source, optionally writing to `out_path`.
@@ -104,6 +241,36 @@ pub fn check_file(input: &Path) -> Result<(), String> {
     let source = fs::read_to_string(input)
         .map_err(|e| format!("failed to read '{}': {e}", input.display()))?;
     let sr_name = input.display().to_string();
+    let (program, _) = compile_source_with_ast(&sr_name, &source)?;
+    let has_modules = program
+        .items
+        .iter()
+        .any(|it| matches!(it.kind, ItemKind::Module(_)));
+
+    if has_modules {
+        let temp_dir = TempDir::new("check_mod")?;
+        let root_rs = temp_dir.path.join("main.rs");
+        let temp_meta = TempFile::new("meta", "rmeta");
+        let mut visited = HashSet::new();
+        let mut mappings = Vec::new();
+        transpile_module_tree(input, &root_rs, &mut visited, &mut mappings)?;
+
+        let output = Command::new("rustc")
+            .arg("--edition=2021")
+            .arg("--emit=metadata")
+            .arg(&root_rs)
+            .arg("-o")
+            .arg(&temp_meta.path)
+            .output()
+            .map_err(|e| format!("failed to invoke rustc: {e}"))?;
+
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(remap_multi_file_diagnostics(&stderr, &mappings));
+    }
+
     let sr_file = SourceFile::new(&sr_name, &source);
     let compiled = compile_source(&sr_name, &source)?;
 
@@ -140,6 +307,36 @@ pub fn build_file(input: &Path, out_bin: &Path, release: bool) -> Result<(), Str
     let source = fs::read_to_string(input)
         .map_err(|e| format!("failed to read '{}': {e}", input.display()))?;
     let sr_name = input.display().to_string();
+    let (program, _) = compile_source_with_ast(&sr_name, &source)?;
+    let has_modules = program
+        .items
+        .iter()
+        .any(|it| matches!(it.kind, ItemKind::Module(_)));
+
+    if has_modules {
+        let temp_dir = TempDir::new("build_mod")?;
+        let root_rs = temp_dir.path.join("main.rs");
+        let mut visited = HashSet::new();
+        let mut mappings = Vec::new();
+        transpile_module_tree(input, &root_rs, &mut visited, &mut mappings)?;
+
+        let mut cmd = Command::new("rustc");
+        cmd.arg("--edition=2021");
+        if release {
+            cmd.arg("-O");
+        }
+        cmd.arg(&root_rs).arg("-o").arg(out_bin);
+
+        let output = cmd
+            .output()
+            .map_err(|e| format!("failed to invoke rustc: {e}"))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(remap_multi_file_diagnostics(&stderr, &mappings));
+    }
+
     let sr_file = SourceFile::new(&sr_name, &source);
     let compiled = compile_source(&sr_name, &source)?;
 

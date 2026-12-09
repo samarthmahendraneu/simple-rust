@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use simplerust_cli::run_file;
+use simplerust_cli::{check_file, run_file};
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -77,4 +77,13 @@ fn all_examples_compile_and_run_cleanly() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+#[test]
+fn multi_file_modules_compile_check_and_run() {
+    let main_sr = workspace_root().join("tests/fixtures/modules/main.sr");
+    check_file(&main_sr).expect("multi-file check_file should pass");
+    let output = run_file(&main_sr, false, &[]).expect("multi-file run_file should pass");
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "42 21\n");
 }

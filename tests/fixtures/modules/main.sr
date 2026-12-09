@@ -1,0 +1,7 @@
+module math
+module nested
+
+public function main():
+    let s = math.add(10, 32)
+    let p = nested.triple(7)
+    print("{} {}", s, p)
