@@ -22,15 +22,16 @@
 
   <main class="container">
     <section class="hero" style="border-top:none;">
-      <span class="badge">v0.2.0 · Zero External Dependencies · #![forbid(unsafe_code)]</span>
+      <span class="badge">v0.3.0 · Zero External Dependencies · #![forbid(unsafe_code)]</span>
       <h1>Rust's power.<br />Python's readability.</h1>
       <p class="lead">
         SimpleRust (<code>.sr</code>) is an indentation-based frontend for Rust that lowers cleanly to standard Rust source code—reusing <code>rustc</code> and Cargo for borrow checking, lifetimes, LLVM optimization, and zero-overhead native binaries.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#examples">Explore Syntax</a>
-        <a class="btn btn-secondary" href="https://github.com/samarthmahendraneu/simple-rust/blob/main/LANGUAGE_SPEC.md">Language Spec</a>
-        <a class="btn btn-secondary" href="https://github.com/samarthmahendraneu/simple-rust/releases">Releases (v0.2.0)</a>
+        <a class="btn btn-secondary" href="https://github.com/samarthmahendraneu/simple-rust/blob/main/ROADMAP.md">Enterprise Roadmap</a>
+        <a class="btn btn-secondary" href="https://github.com/samarthmahendraneu/simple-rust/blob/main/docs/ENTERPRISE_ADOPTION.md">Adoption Guide</a>
+        <a class="btn btn-secondary" href="https://github.com/samarthmahendraneu/simple-rust/releases">Releases (v0.3.0)</a>
       </div>
     </section>
 
@@ -121,6 +122,8 @@
 cargo run -p simplerust-cli -- check examples/structs_and_control_flow.sr
 cargo run -p simplerust-cli -- test tests/fixtures/unit_tests.sr
 cargo run -p simplerust-cli -- format --check examples/hello.sr
+cargo run -p simplerust-cli -- review old.rs new.rs
+cargo run -p simplerust-cli -- eject my_sr_app -o my_rust_app
 cargo run -p simplerust-cli -- convert tests/fixtures/roundtrip_structs_match.rs
 cargo run -p simplerust-cli -- lsp   # JSON-RPC 2.0 over stdio</pre>
     </section>

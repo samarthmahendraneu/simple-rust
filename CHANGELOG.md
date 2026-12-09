@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 (2026-12-09) — JetBrains IDE Support, Bidirectional Review/Ejection & Enterprise Roadmap
+- **Bottleneck 1 (`Rust → SimpleRust` Review Wedge):** Added pure-std LCS `unified_diff` & `review_rust_diff` in `simplerust-reverse` and `simplerust review <file.rs> [<new.rs>]` in `simplerust-cli`, rendering single Rust files or PR diff pairs as readable `.sr` hunks without modifying `.rs` builds.
+- **Bottleneck 2 (`SimpleRust → Rust` Zero-Lock-In Ejection):** Added `simplerust eject <src_dir> -o <dst_dir> [--no-fmt]`, exporting standalone compilable Rust/Cargo crates (`Cargo.toml` + `src/**/*.rs` + optional `rustfmt`) with zero SimpleRust runtime dependencies.
+- **JetBrains & IDE Polish:** Added `tooling/jetbrains-simplerust/` (`simplerust.tmbundle` + LSP4IJ setup guide), hardened `simplerust lsp` with a std-only recursive-descent JSON parser (`MAX_JSON_DEPTH = 64`), and updated generated Rust headers to `#![allow(unused_parens, clippy::needless_return)]`.
+- **Enterprise Strategy & Long-Term Roadmap:** Added [docs/ENTERPRISE_ADOPTION.md](docs/ENTERPRISE_ADOPTION.md), [ADR-007](docs/decisions/ADR-007-bidirectional-review-and-ejection.md), and Phases 8–10 (`v0.3.0`–`v1.0.0`) in [ROADMAP.md](ROADMAP.md).
+
 ## 0.2.0 (2026-12-08) — Phases 2–7 Core Completion & Release
 - **Phase 2:** Added tuple indexing (`t.0`, `t.1.0`), fixed-size array types (`[T; N]`), repeat array literals (`[val; N]`), and multi-file `.sr` module trees (`module` declarations + recursive `rustc` compilation).
 - **Phase 3:** Added `trait` definitions (required/default methods & associated types `type Item`), `implement Trait for Type` associated type bindings, `dynamic Trait` (`dyn Trait`), `Trait[Item = T]` constraints, `lambda(...) => expr` / `move lambda(...) => expr` closures, and `Fn`/`FnMut`/`FnOnce` function-trait types (`ADR-004`, `ADR-005`).

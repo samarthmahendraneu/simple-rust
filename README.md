@@ -87,6 +87,8 @@ bash scripts/verify.sh
 | `simplerust format [--check] <file.sr>` | Format `.sr` source canonically |
 | `simplerust convert <file.rs> [-o <out.sr>]` | Convert a Rust file to SimpleRust |
 | `simplerust migrate <src_dir> -o <dst_dir>` | Recursively convert `.rs` directories to `.sr` |
+| `simplerust review <file.rs> [<new.rs>]` | Render `.rs` file or unified PR diff in readable SimpleRust |
+| `simplerust eject <src_dir> -o <dst_dir> [--no-fmt]` | Export standalone Cargo Rust crate (zero lock-in) |
 | `simplerust benchmark <file.sr> <ref.rs> [--runs N]` | Compare release compile time & runtime vs `rustc -O` |
 | `simplerust lsp` | Run JSON-RPC 2.0 Language Server over stdio |
 
@@ -104,7 +106,8 @@ bash scripts/verify.sh
 - [LANGUAGE_SPEC.md](LANGUAGE_SPEC.md) — Language specification & exact lowering rules
 - [GRAMMAR.md](GRAMMAR.md) — EBNF grammar
 - [ARCHITECTURE.md](ARCHITECTURE.md) — Compiler pipeline & security invariants
-- [ROADMAP.md](ROADMAP.md) — Phases 1–7 exit criteria & completion status
+- [ROADMAP.md](ROADMAP.md) — Phases 1–10 exit criteria, enterprise milestones & completion status
+- [docs/ENTERPRISE_ADOPTION.md](docs/ENTERPRISE_ADOPTION.md) — Company adoption strategy, two-bottleneck solution (`review` + `eject`) & 3-stage rollout
 - [PROJECT_STATE.md](PROJECT_STATE.md) — Current test counts, metrics & next actions
 - [SECURITY.md](SECURITY.md) — Compiler security & threat model
 - [CHANGELOG.md](CHANGELOG.md) — Release history
