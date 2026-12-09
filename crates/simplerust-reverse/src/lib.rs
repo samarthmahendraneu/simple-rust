@@ -1,7 +1,10 @@
 //! Rust-to-SimpleRust reverse transpiler and repository migration tooling.
 
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+const MAX_BLOCK_DEPTH: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationReport {
@@ -15,12 +18,24 @@ pub fn migrate_directory(src_dir: &Path, dst_dir: &Path) -> Result<MigrationRepo
     if !src_dir.is_dir() {
         return Err(format!("'{}' is not a directory", src_dir.display()));
     }
+    fs::create_dir_all(dst_dir)
+        .map_err(|e| format!("failed to create '{}': {e}", dst_dir.display()))?;
+    let canonical_dst = fs::canonicalize(dst_dir).ok();
+
     let mut report = MigrationReport {
         converted: 0,
         files: Vec::new(),
         failed: Vec::new(),
     };
-    migrate_walk(src_dir, src_dir, dst_dir, &mut report)?;
+    let mut visited_dirs = HashSet::new();
+    migrate_walk(
+        src_dir,
+        src_dir,
+        dst_dir,
+        canonical_dst.as_deref(),
+        &mut visited_dirs,
+        &mut report,
+    )?;
     Ok(report)
 }
 
@@ -28,8 +43,16 @@ fn migrate_walk(
     root: &Path,
     current: &Path,
     dst_root: &Path,
+    canonical_dst: Option<&Path>,
+    visited_dirs: &mut HashSet<PathBuf>,
     report: &mut MigrationReport,
 ) -> Result<(), String> {
+    if let Ok(canon) = fs::canonicalize(current) {
+        if !visited_dirs.insert(canon) {
+            return Ok(());
+        }
+    }
+
     let mut entries: Vec<PathBuf> = fs::read_dir(current)
         .map_err(|e| format!("failed to read '{}': {e}", current.display()))?
         .filter_map(|e| e.ok().map(|entry| entry.path()))
@@ -37,13 +60,27 @@ fn migrate_walk(
     entries.sort();
 
     for path in entries {
-        if path.is_dir() {
-            if path.file_name().and_then(|s| s.to_str()) == Some("target") {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            let name = path.file_name().and_then(|s| s.to_str());
+            if matches!(name, Some("target" | ".git" | ".simplerust")) {
                 continue;
             }
-            migrate_walk(root, &path, dst_root, report)?;
+            if let Some(dst_canon) = canonical_dst {
+                if fs::canonicalize(&path).ok().as_deref() == Some(dst_canon) {
+                    continue;
+                }
+            }
+            migrate_walk(root, &path, dst_root, canonical_dst, visited_dirs, report)?;
         } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
-            let rel = path.strip_prefix(root).unwrap_or(&path);
+            let rel = path
+                .strip_prefix(root)
+                .map_err(|_| format!("path '{}' escaped '{}'", path.display(), root.display()))?;
             let dst_path = dst_root.join(rel).with_extension("sr");
             if let Some(parent) = dst_path.parent() {
                 fs::create_dir_all(parent)
@@ -106,27 +143,51 @@ pub fn convert_rust_to_simplerust(rust_src: &str) -> Result<String, String> {
             continue;
         }
 
-        if let Some(inner) = trimmed.strip_prefix("#[").and_then(|s| s.strip_suffix(']')) {
+        if let Some(inner) = trimmed
+            .strip_prefix("#![")
+            .or_else(|| trimmed.strip_prefix("#["))
+            .and_then(|s| s.strip_suffix(']'))
+        {
             out.push(format!("{}@{}", "    ".repeat(indent), inner.trim()));
             continue;
         }
 
-        if trimmed == "}" || trimmed == "}," {
+        let (code_part, trailing_comment) = split_trailing_comment(trimmed);
+        let code_trimmed = code_part.trim();
+        let comment_suffix = match trailing_comment {
+            Some(c) => format!(" {}", format_comment("#", c)),
+            None => String::new(),
+        };
+
+        if matches!(code_trimmed, "}" | "}," | "};") {
             stack.pop();
+            if !comment_suffix.is_empty() {
+                out.push(format!(
+                    "{}{}",
+                    "    ".repeat(stack.len()),
+                    comment_suffix.trim_start()
+                ));
+            }
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("} else if ") {
+        if let Some(rest) = code_trimmed.strip_prefix("} else if ") {
             stack.pop();
             let cond = rest.trim_end_matches('{').trim();
             let conv_cond = convert_expr_tokens(cond);
-            out.push(format!("{}elif {conv_cond}:", "    ".repeat(stack.len())));
-            stack.push(BlockKind::Normal);
+            push_checked_block(&mut stack, BlockKind::Normal)?;
+            out.push(format!(
+                "{}elif {conv_cond}:{comment_suffix}",
+                "    ".repeat(stack.len() - 1)
+            ));
             continue;
         }
-        if trimmed == "} else {" || trimmed == "} else" {
+        if code_trimmed == "} else {" || code_trimmed == "} else" {
             stack.pop();
-            out.push(format!("{}else:", "    ".repeat(stack.len())));
-            stack.push(BlockKind::Normal);
+            push_checked_block(&mut stack, BlockKind::Normal)?;
+            out.push(format!(
+                "{}else:{comment_suffix}",
+                "    ".repeat(stack.len() - 1)
+            ));
             continue;
         }
 
@@ -134,15 +195,11 @@ pub fn convert_rust_to_simplerust(rust_src: &str) -> Result<String, String> {
 
         // Inside struct / enum declarations
         if current_block == BlockKind::Struct {
-            let field_line = trimmed.trim_end_matches(',');
-            if let Some((fname, fty)) = field_line.split_once(':') {
-                let fname_clean = if let Some(pub_f) = fname.trim().strip_prefix("pub ") {
-                    format!("public {}", pub_f.trim())
-                } else {
-                    fname.trim().to_string()
-                };
+            let field_line = code_trimmed.trim_end_matches(',');
+            if let Some((fname, fty)) = split_top_level_colon(field_line) {
+                let fname_clean = strip_visibility_prefix(fname.trim());
                 out.push(format!(
-                    "{}{fname_clean}: {}",
+                    "{}{fname_clean}: {}{comment_suffix}",
                     "    ".repeat(indent),
                     convert_type_expr(fty.trim())
                 ));
@@ -150,53 +207,99 @@ pub fn convert_rust_to_simplerust(rust_src: &str) -> Result<String, String> {
             }
         }
         if current_block == BlockKind::Enum {
-            let var_line = trimmed.trim_end_matches(',');
-            if let Some(open) = var_line.find('(') {
-                if let Some(close) = var_line.rfind(')') {
+            let var_line = code_trimmed.trim_end_matches(',');
+            if let Some(raw_vname) = var_line.strip_suffix('{') {
+                let vname = raw_vname.trim();
+                push_checked_block(&mut stack, BlockKind::Struct)?;
+                out.push(format!("{}{vname}:{comment_suffix}", "    ".repeat(indent)));
+                continue;
+            }
+            if let (Some(open), Some(close)) = (var_line.find('('), var_line.rfind(')')) {
+                if close > open {
                     let vname = var_line[..open].trim();
-                    let inner_types: Vec<String> = var_line[open + 1..close]
-                        .split(',')
-                        .map(|t| convert_type_expr(t.trim()))
-                        .collect();
+                    let inner_types: Vec<String> =
+                        split_top_level_commas(&var_line[open + 1..close])
+                            .into_iter()
+                            .map(|t| convert_type_expr(t.trim()))
+                            .collect();
                     out.push(format!(
-                        "{}{vname}({})",
+                        "{}{vname}({}){comment_suffix}",
                         "    ".repeat(indent),
                         inner_types.join(", ")
                     ));
                     continue;
                 }
-            } else {
-                out.push(format!("{}{var_line}", "    ".repeat(indent)));
-                continue;
             }
+            out.push(format!(
+                "{}{var_line}{comment_suffix}",
+                "    ".repeat(indent)
+            ));
+            continue;
         }
 
         // Inside match block
         if current_block == BlockKind::Match {
-            if let Some((pat_raw, rhs_raw)) = trimmed.split_once("=>") {
+            if let Some((pat_raw, rhs_raw)) = split_top_level_fat_arrow(code_trimmed) {
                 let pat = convert_pattern_tokens(pat_raw.trim());
                 let rhs = rhs_raw.trim();
                 if rhs == "{" {
-                    out.push(format!("{}case {pat}:", "    ".repeat(indent)));
-                    stack.push(BlockKind::Normal);
+                    push_checked_block(&mut stack, BlockKind::Normal)?;
+                    out.push(format!(
+                        "{}case {pat}:{comment_suffix}",
+                        "    ".repeat(indent)
+                    ));
                     continue;
                 }
-                let body_stmt = rhs.trim_end_matches(',').trim_end_matches(';').trim();
-                out.push(format!("{}case {pat}:", "    ".repeat(indent)));
+                let inner_stmt = rhs
+                    .strip_prefix('{')
+                    .and_then(|s| s.strip_suffix("},").or_else(|| s.strip_suffix('}')))
+                    .map(str::trim)
+                    .unwrap_or_else(|| rhs.trim_end_matches(',').trim_end_matches(';').trim());
                 out.push(format!(
-                    "{}{}",
-                    "    ".repeat(indent + 1),
-                    convert_statement_or_header(body_stmt, false)?
+                    "{}case {pat}:{comment_suffix}",
+                    "    ".repeat(indent)
                 ));
+                let rendered_stmt = if inner_stmt.is_empty() {
+                    "pass".to_string()
+                } else {
+                    convert_statement_or_header(inner_stmt, false)?
+                };
+                out.push(format!("{}{}", "    ".repeat(indent + 1), rendered_stmt));
                 continue;
             }
         }
 
-        let opens_block = trimmed.ends_with('{');
+        // Handle single-line `{ body }` blocks such as `fn empty() {}` or `if cond { return 1; }`.
+        if let Some((header, inline_body)) = split_inline_brace_block(code_trimmed) {
+            let converted_header = convert_statement_or_header(header, true)?;
+            out.push(format!(
+                "{}{converted_header}{comment_suffix}",
+                "    ".repeat(indent)
+            ));
+            if inline_body.trim().is_empty() {
+                out.push(format!("{}pass", "    ".repeat(indent + 1)));
+            } else {
+                for stmt in split_top_level_semicolons(inline_body) {
+                    let s = stmt.trim();
+                    if !s.is_empty() {
+                        out.push(format!(
+                            "{}{}",
+                            "    ".repeat(indent + 1),
+                            convert_statement_or_header(s, false)?
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
+
+        let opens_block = code_trimmed.ends_with('{');
         let mut line = if opens_block {
-            trimmed[..trimmed.len() - 1].trim_end().to_string()
+            code_trimmed[..code_trimmed.len() - 1]
+                .trim_end()
+                .to_string()
         } else {
-            trimmed.to_string()
+            code_trimmed.to_string()
         };
         if line.ends_with(';') {
             line.pop();
@@ -204,18 +307,26 @@ pub fn convert_rust_to_simplerust(rust_src: &str) -> Result<String, String> {
         }
 
         let converted = convert_statement_or_header(&line, opens_block)?;
-        out.push(format!("{}{}", "    ".repeat(indent), converted));
+        out.push(format!(
+            "{}{converted}{comment_suffix}",
+            "    ".repeat(indent)
+        ));
         if opens_block {
-            let kind = if line.starts_with("struct ") || line.starts_with("pub struct ") {
+            let stripped = strip_visibility_prefix(&line);
+            let kind = if stripped.starts_with("struct ") || stripped.starts_with("public struct ")
+            {
                 BlockKind::Struct
-            } else if line.starts_with("enum ") || line.starts_with("pub enum ") {
+            } else if stripped.starts_with("enum ") || stripped.starts_with("public enum ") {
                 BlockKind::Enum
-            } else if line.starts_with("match ") {
+            } else if line.starts_with("match ")
+                || line.contains("= match ")
+                || line.starts_with("return match ")
+            {
                 BlockKind::Match
             } else {
                 BlockKind::Normal
             };
-            stack.push(kind);
+            push_checked_block(&mut stack, kind)?;
         }
     }
 
@@ -226,7 +337,20 @@ pub fn convert_rust_to_simplerust(rust_src: &str) -> Result<String, String> {
         ));
     }
 
+    if out.is_empty() {
+        return Ok(String::new());
+    }
     Ok(out.join("\n") + "\n")
+}
+
+fn push_checked_block(stack: &mut Vec<BlockKind>, kind: BlockKind) -> Result<(), String> {
+    if stack.len() >= MAX_BLOCK_DEPTH {
+        return Err(format!(
+            "nesting depth exceeded maximum limit of {MAX_BLOCK_DEPTH} blocks"
+        ));
+    }
+    stack.push(kind);
+    Ok(())
 }
 
 fn format_comment(prefix: &str, body: &str) -> String {
@@ -239,45 +363,85 @@ fn format_comment(prefix: &str, body: &str) -> String {
 }
 
 fn convert_pattern_tokens(pat: &str) -> String {
-    pat.replace("::", ".")
+    let mut cleaned = pat.replace("::", ".");
+    if let Some(rest) = cleaned.strip_prefix("mut ") {
+        cleaned = format!("mutable {}", rest.trim_start());
+    }
+    cleaned
+}
+
+fn strip_visibility_prefix(line: &str) -> String {
+    let trimmed = line.trim_start();
+    if let Some(after_pub) = trimmed.strip_prefix("pub") {
+        if let Some(rest) = after_pub.strip_prefix(' ') {
+            return format!("public {}", rest.trim_start());
+        }
+        if let Some(inner_start) = after_pub.strip_prefix('(') {
+            if let Some(close) = find_matching_paren(inner_start) {
+                let rest = inner_start[close + 1..].trim_start();
+                return format!("public {rest}");
+            }
+        }
+    }
+    trimmed.to_string()
 }
 
 fn convert_statement_or_header(line: &str, opens_block: bool) -> Result<String, String> {
+    let norm = strip_visibility_prefix(line);
+    let line = norm.as_str();
+
     if let Some(rest) = line.strip_prefix("use ") {
         return Ok(convert_use(rest));
     }
 
-    if let Some(rest) = line.strip_prefix("pub mod ") {
+    if let Some(rest) = line.strip_prefix("public module ") {
+        return Ok(format!("public module {}", rest.trim()));
+    }
+    if let Some(rest) = line.strip_prefix("public mod ") {
         return Ok(format!("public module {}", rest.trim()));
     }
     if let Some(rest) = line.strip_prefix("mod ") {
         return Ok(format!("module {}", rest.trim()));
     }
 
-    if line.starts_with("pub struct ") || line.starts_with("struct ") {
-        let converted = convert_generic_header(line.replacen("pub struct ", "public struct ", 1));
+    if line.starts_with("public struct ") || line.starts_with("struct ") {
+        let converted = convert_generic_header(line);
         return Ok(format!("{converted}:"));
     }
-    if line.starts_with("pub enum ") || line.starts_with("enum ") {
-        let converted = convert_generic_header(line.replacen("pub enum ", "public enum ", 1));
+    if line.starts_with("public enum ") || line.starts_with("enum ") {
+        let converted = convert_generic_header(line);
         return Ok(format!("{converted}:"));
     }
-    if line.starts_with("pub trait ") || line.starts_with("trait ") {
-        let converted = convert_generic_header(line.replacen("pub trait ", "public trait ", 1));
+    if line.starts_with("public trait ") || line.starts_with("trait ") {
+        let converted = convert_generic_header(line);
         return Ok(format!("{converted}:"));
     }
-    if line.starts_with("impl") {
+    if line.starts_with("impl ") || line.starts_with("impl<") {
         let rest = line.replacen("impl", "implement", 1);
         let converted = convert_type_angles_outside_fn(&rest);
         return Ok(format!("{converted}:"));
     }
 
-    if line.starts_with("pub async fn ")
-        || line.starts_with("async fn ")
-        || line.starts_with("pub fn ")
-        || line.starts_with("fn ")
-    {
+    if is_fn_header(line) {
         return Ok(convert_fn_header(line, opens_block));
+    }
+
+    if let Some(rest) = line.strip_prefix("type ") {
+        if let Some((lhs, rhs)) = split_top_level_eq(rest) {
+            return Ok(format!(
+                "type {} = {}",
+                lhs.trim(),
+                convert_type_expr(rhs.trim())
+            ));
+        }
+        if let Some((lhs, rhs)) = split_top_level_colon(rest) {
+            return Ok(format!(
+                "type {}: {}",
+                lhs.trim(),
+                convert_type_expr(rhs.trim())
+            ));
+        }
+        return Ok(format!("type {}", convert_type_expr(rest)));
     }
 
     if let Some(rest) = line.strip_prefix("match ") {
@@ -308,7 +472,13 @@ fn convert_statement_or_header(line: &str, opens_block: bool) -> Result<String, 
 
     if let Some(rest) = line.strip_prefix("for ") {
         if let Some((pat, iter)) = rest.split_once(" in ") {
-            let clean_pat = pat.trim().replace("&mut ", "").replace('&', "");
+            let pat_t = pat.trim();
+            if pat_t.contains('&') {
+                return Err(format!(
+                    "unsupported reference pattern '{pat_t}' in 'for' loop"
+                ));
+            }
+            let clean_pat = convert_pattern_tokens(pat_t);
             let clean_iter = convert_expr_tokens(iter.trim());
             return Ok(format!("for {clean_pat} in {clean_iter}:"));
         }
@@ -321,6 +491,9 @@ fn convert_statement_or_header(line: &str, opens_block: bool) -> Result<String, 
         return Ok(format!("let {}", convert_let_rest(rest)));
     }
 
+    if let Some(rest) = line.strip_prefix("return match ") {
+        return Ok(format!("return match {}:", convert_expr_tokens(rest)));
+    }
     if let Some(rest) = line.strip_prefix("return ") {
         return Ok(format!("return {}", convert_expr_tokens(rest)));
     }
@@ -328,20 +501,45 @@ fn convert_statement_or_header(line: &str, opens_block: bool) -> Result<String, 
     Ok(convert_expr_tokens(line))
 }
 
-fn convert_generic_header(s: String) -> String {
-    s.replace('<', "[")
-        .replace('>', "]")
-        .replace('\'', "lifetime ")
+fn is_fn_header(line: &str) -> bool {
+    let mut s = line.trim();
+    if let Some(r) = s.strip_prefix("public ") {
+        s = r.trim_start();
+    }
+    if let Some(r) = s.strip_prefix("async ") {
+        s = r.trim_start();
+    }
+    if let Some(r) = s.strip_prefix("unsafe ") {
+        s = r.trim_start();
+    }
+    if let Some(r) = s.strip_prefix("const ") {
+        s = r.trim_start();
+    }
+    if let Some(r) = s.strip_prefix("extern ") {
+        s = r.trim_start();
+        if let Some(after_q) = s.strip_prefix('"') {
+            if let Some(end_q) = after_q.find('"') {
+                s = after_q[end_q + 1..].trim_start();
+            }
+        }
+    }
+    s.starts_with("fn ")
+}
+
+fn convert_generic_header(s: &str) -> String {
+    let angles = replace_type_angles(s);
+    replace_lifetimes_outside_literals(&angles)
 }
 
 fn convert_type_angles_outside_fn(s: &str) -> String {
-    convert_type_expr(s).replace("::", ".")
+    let conv = convert_type_expr(s);
+    replace_lifetimes_outside_literals(&conv).replace("::", ".")
 }
 
 fn convert_use(rest: &str) -> String {
     let clean = rest.trim().replace("::", ".");
-    if let Some(open) = clean.find('{') {
-        if let Some(close) = clean.rfind('}') {
+    if let (Some(open), Some(close)) = (clean.find('{'), clean.rfind('}')) {
+        if close > open {
             let prefix = clean[..open].trim_end_matches('.');
             let items = clean[open + 1..close].trim();
             return format!("import {prefix}: {items}");
@@ -353,13 +551,37 @@ fn convert_use(rest: &str) -> String {
 fn convert_fn_header(line: &str, opens_block: bool) -> String {
     let mut rest = line.trim();
     let mut prefix = String::new();
-    if let Some(r) = rest.strip_prefix("pub ") {
+    if let Some(r) = rest.strip_prefix("public ") {
         prefix.push_str("public ");
-        rest = r;
+        rest = r.trim_start();
     }
     if let Some(r) = rest.strip_prefix("async ") {
         prefix.push_str("async ");
-        rest = r;
+        rest = r.trim_start();
+    }
+    if let Some(r) = rest.strip_prefix("unsafe ") {
+        prefix.push_str("unsafe ");
+        rest = r.trim_start();
+    }
+    if let Some(r) = rest.strip_prefix("const ") {
+        prefix.push_str("const ");
+        rest = r.trim_start();
+    }
+    if let Some(r) = rest.strip_prefix("extern ") {
+        let r = r.trim_start();
+        if let Some(after_q) = r.strip_prefix('"') {
+            if let Some(end_q) = after_q.find('"') {
+                let abi = &after_q[..end_q];
+                prefix.push_str(&format!("extern \"{abi}\" "));
+                rest = after_q[end_q + 1..].trim_start();
+            } else {
+                prefix.push_str("extern ");
+                rest = r;
+            }
+        } else {
+            prefix.push_str("extern ");
+            rest = r;
+        }
     }
     if let Some(r) = rest.strip_prefix("fn ") {
         prefix.push_str("function ");
@@ -368,7 +590,7 @@ fn convert_fn_header(line: &str, opens_block: bool) -> String {
 
     let suffix = if opens_block { ":" } else { "" };
     if let Some(paren_start) = rest.find('(') {
-        let name_and_gen = convert_generic_header(rest[..paren_start].trim().to_string());
+        let name_and_gen = convert_generic_header(rest[..paren_start].trim());
         let after_name = &rest[paren_start + 1..];
         if let Some(paren_end) = find_matching_paren(after_name) {
             let params_raw = &after_name[..paren_end];
@@ -388,8 +610,19 @@ fn convert_fn_header(line: &str, opens_block: bool) -> String {
 
 fn find_matching_paren(s: &str) -> Option<usize> {
     let mut depth = 1usize;
-    for (idx, ch) in s.char_indices() {
+    let mut in_str = false;
+    let mut chars = s.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if in_str {
+            if ch == '\\' {
+                chars.next();
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
         match ch {
+            '"' => in_str = true,
             '(' => depth += 1,
             ')' => {
                 depth -= 1;
@@ -407,23 +640,47 @@ fn convert_params(params_raw: &str) -> String {
     if params_raw.trim().is_empty() {
         return String::new();
     }
-    params_raw
-        .split(',')
-        .map(|p| {
-            let p = p.trim();
+    split_top_level_commas(params_raw)
+        .into_iter()
+        .map(|raw| {
+            let p = raw.trim();
             if p == "&self" {
                 return "borrow self".to_string();
             }
             if p == "&mut self" {
                 return "borrow mutable self".to_string();
             }
-            if let Some((lhs, rhs)) = p.split_once(':') {
+            if p == "mut self" {
+                return "mutable self".to_string();
+            }
+            if let Some(rest) = p.strip_prefix("&'") {
+                let mut iter = rest.char_indices();
+                let mut lt_end = 0usize;
+                for (i, ch) in iter.by_ref() {
+                    if ch.is_ascii_alphanumeric() || ch == '_' {
+                        lt_end = i + ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                }
+                let lt = &rest[..lt_end];
+                let tail = rest[lt_end..].trim();
+                if tail == "self" {
+                    return format!("borrow lifetime {lt} self");
+                }
+                if tail == "mut self" {
+                    return format!("borrow lifetime {lt} mutable self");
+                }
+            }
+            if let Some((lhs, rhs)) = split_top_level_colon(p) {
                 let lhs_conv = if let Some(name) = lhs.trim().strip_prefix("mut ") {
                     format!("mutable {}", name.trim())
                 } else {
                     lhs.trim().to_string()
                 };
                 format!("{lhs_conv}: {}", convert_type_expr(rhs.trim()))
+            } else if let Some(name) = p.strip_prefix("mut ") {
+                format!("mutable {}", name.trim())
             } else {
                 p.to_string()
             }
@@ -433,18 +690,29 @@ fn convert_params(params_raw: &str) -> String {
 }
 
 fn convert_let_rest(rest: &str) -> String {
-    if let Some((lhs, rhs)) = rest.split_once('=') {
+    if let Some((lhs, rhs)) = split_top_level_eq(rest) {
         let lhs_trim = lhs.trim();
-        let rhs_conv = convert_expr_tokens(rhs.trim());
-        if let Some((name, ty)) = lhs_trim.split_once(':') {
+        let rhs_trimmed = rhs.trim();
+        let rhs_conv = if let Some(match_rest) = rhs_trimmed.strip_prefix("match ") {
+            format!("match {}:", convert_expr_tokens(match_rest))
+        } else {
+            convert_expr_tokens(rhs_trimmed)
+        };
+        if let Some((name, ty)) = split_top_level_colon(lhs_trim) {
             format!(
                 "{}: {} = {rhs_conv}",
-                name.trim(),
+                convert_pattern_tokens(name.trim()),
                 convert_type_expr(ty.trim())
             )
         } else {
-            format!("{lhs_trim} = {rhs_conv}")
+            format!("{} = {rhs_conv}", convert_pattern_tokens(lhs_trim))
         }
+    } else if let Some((name, ty)) = split_top_level_colon(rest) {
+        format!(
+            "{}: {}",
+            convert_pattern_tokens(name.trim()),
+            convert_type_expr(ty.trim())
+        )
     } else {
         convert_expr_tokens(rest)
     }
@@ -454,12 +722,22 @@ fn convert_type_expr(ty: &str) -> String {
     let mut t = ty.trim();
     let mut prefixes = Vec::new();
     for _ in 0..64 {
+        t = t.trim_start();
         if let Some(rest) = t.strip_prefix("&'") {
-            if let Some((lt, after_lt)) = rest.split_once(' ') {
-                let after_lt = after_lt.trim_start();
-                if let Some(inner) = after_lt.strip_prefix("mut ") {
+            let mut lt_end = 0usize;
+            for (idx, ch) in rest.char_indices() {
+                if ch.is_ascii_alphanumeric() || ch == '_' {
+                    lt_end = idx + ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            if lt_end > 0 {
+                let lt = &rest[..lt_end];
+                let after_lt = rest[lt_end..].trim_start();
+                if let Some(inner) = strip_mut_keyword(after_lt) {
                     prefixes.push(format!("borrow lifetime {lt} mutable "));
-                    t = inner.trim();
+                    t = inner;
                     continue;
                 }
                 prefixes.push(format!("borrow lifetime {lt} "));
@@ -467,49 +745,267 @@ fn convert_type_expr(ty: &str) -> String {
                 continue;
             }
         }
-        if let Some(rest) = t.strip_prefix("&mut ") {
-            prefixes.push("borrow mutable ".to_string());
-            t = rest.trim();
-            continue;
-        }
         if let Some(rest) = t.strip_prefix('&') {
+            let after_amp = rest.trim_start();
+            if let Some(inner) = strip_mut_keyword(after_amp) {
+                prefixes.push("borrow mutable ".to_string());
+                t = inner;
+                continue;
+            }
             prefixes.push("borrow ".to_string());
-            t = rest.trim();
+            t = after_amp;
             continue;
         }
-        if let Some(rest) = t.strip_prefix("dyn ") {
+        if let Some(rest) = strip_dyn_keyword(t) {
             prefixes.push("dynamic ".to_string());
-            t = rest.trim();
+            t = rest;
             continue;
         }
         break;
     }
 
-    let mut out = t
-        .replace("Vec<", "Vector[")
-        .replace("HashMap<", "HashMap[")
-        .replace("Option<", "Option[")
-        .replace("Result<", "Result[")
-        .replace("Box<", "Box[")
-        .replace('<', "[")
-        .replace('>', "]");
-    out = replace_type_word(&out, "i8", "Int8");
-    out = replace_type_word(&out, "i16", "Int16");
-    out = replace_type_word(&out, "i32", "Int32");
-    out = replace_type_word(&out, "i64", "Int64");
-    out = replace_type_word(&out, "u8", "UInt8");
-    out = replace_type_word(&out, "u16", "UInt16");
-    out = replace_type_word(&out, "u32", "UInt32");
-    out = replace_type_word(&out, "u64", "UInt64");
-    out = replace_type_word(&out, "usize", "USize");
-    out = replace_type_word(&out, "isize", "ISize");
-    out = replace_type_word(&out, "f32", "Float32");
-    out = replace_type_word(&out, "f64", "Float64");
-    out = replace_type_word(&out, "bool", "Bool");
-    out = replace_type_word(&out, "char", "Char");
+    let body = convert_type_body(t.trim());
     let mut full = prefixes.concat();
-    full.push_str(&out.replace("::", "."));
+    full.push_str(&body);
     full
+}
+
+fn strip_mut_keyword(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix("mut")?;
+    let next = rest.chars().next()?;
+    if next.is_alphanumeric() || next == '_' {
+        None
+    } else {
+        Some(rest.trim_start())
+    }
+}
+
+fn strip_dyn_keyword(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix("dyn")?;
+    let next = rest.chars().next()?;
+    if next.is_whitespace() || matches!(next, '(' | '[' | '<') {
+        Some(rest.trim_start())
+    } else {
+        None
+    }
+}
+
+fn convert_type_body(t: &str) -> String {
+    // Handle tuple types `(A, B)` and array types `[T; N]`.
+    if t.starts_with('(') && t.ends_with(')') {
+        let inner = &t[1..t.len() - 1];
+        if inner.trim().is_empty() {
+            return "()".to_string();
+        }
+        let parts = split_top_level_commas(inner);
+        let converted: Vec<String> = parts
+            .into_iter()
+            .map(|p| convert_type_expr(p.trim()))
+            .collect();
+        let trailing = if inner.trim_end().ends_with(',') && converted.len() == 1 {
+            ","
+        } else {
+            ""
+        };
+        return format!("({}{trailing})", converted.join(", "));
+    }
+    if t.starts_with('[') && t.ends_with(']') {
+        let inner = &t[1..t.len() - 1];
+        if let Some((elem, len)) = split_top_level_semicolon(inner) {
+            return format!("[{}; {}]", convert_type_expr(elem.trim()), len.trim());
+        }
+        return format!("[{}]", convert_type_expr(inner.trim()));
+    }
+
+    // Handle function / closure trait types `Fn(A, &mut B) -> &C` or `fn(A) -> B`.
+    if let Some((fn_prefix, after_open)) = split_fn_type(t) {
+        if let Some(close_idx) = find_matching_paren(after_open) {
+            let params_raw = &after_open[..close_idx];
+            let rest = after_open[close_idx + 1..].trim();
+            let params_conv: Vec<String> = split_top_level_commas(params_raw)
+                .into_iter()
+                .filter(|p| !p.trim().is_empty())
+                .map(|p| convert_type_expr(p.trim()))
+                .collect();
+            let ret_conv = if let Some(ret_ty) = rest.strip_prefix("->") {
+                format!(" -> {}", convert_type_expr(ret_ty.trim()))
+            } else {
+                String::new()
+            };
+            return format!("{fn_prefix}({}){ret_conv}", params_conv.join(", "));
+        }
+    }
+
+    // Handle generic type arguments `Path<A, B, 'a>` recursively.
+    if let Some((head, args_raw)) = split_outer_angles(t) {
+        let mapped_head = map_type_path(head.trim());
+        let args_conv: Vec<String> = split_top_level_commas(args_raw)
+            .into_iter()
+            .map(|a| {
+                let a_t = a.trim();
+                if let Some((lhs, rhs)) = split_top_level_eq(a_t) {
+                    format!("{} = {}", lhs.trim(), convert_type_expr(rhs.trim()))
+                } else if let Some(lt) = a_t.strip_prefix('\'') {
+                    if !lt.is_empty() && lt.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                        format!("lifetime {lt}")
+                    } else {
+                        convert_type_expr(a_t)
+                    }
+                } else {
+                    convert_type_expr(a_t)
+                }
+            })
+            .collect();
+        return format!("{mapped_head}[{}]", args_conv.join(", "));
+    }
+
+    map_type_path(t)
+}
+
+fn map_type_path(raw: &str) -> String {
+    let mut out = raw.replace("::", ".");
+    for (rust_ty, sr_ty) in [
+        ("Vec", "Vector"),
+        ("i8", "Int8"),
+        ("i16", "Int16"),
+        ("i32", "Int32"),
+        ("i64", "Int64"),
+        ("i128", "Int128"),
+        ("isize", "ISize"),
+        ("u8", "UInt8"),
+        ("u16", "UInt16"),
+        ("u32", "UInt32"),
+        ("u64", "UInt64"),
+        ("u128", "UInt128"),
+        ("usize", "USize"),
+        ("f32", "Float32"),
+        ("f64", "Float64"),
+        ("bool", "Bool"),
+        ("char", "Char"),
+    ] {
+        out = replace_type_word(&out, rust_ty, sr_ty);
+    }
+    replace_lifetimes_outside_literals(&out)
+}
+
+fn split_fn_type(t: &str) -> Option<(&str, &str)> {
+    for prefix in ["FnMut(", "FnOnce(", "Fn(", "fn("] {
+        if let Some(after) = t.strip_prefix(prefix) {
+            return Some((&prefix[..prefix.len() - 1], after));
+        }
+    }
+    None
+}
+
+fn split_outer_angles(t: &str) -> Option<(&str, &str)> {
+    if !t.ends_with('>') || t.ends_with("->") {
+        return None;
+    }
+    let bytes = t.as_bytes();
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut angle = 0usize;
+    let mut open_idx = None;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'-' && bytes.get(i + 1) == Some(&b'>') {
+            i += 2;
+            continue;
+        }
+        match b {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'<' if paren == 0 && bracket == 0 => {
+                if angle == 0 {
+                    open_idx = Some(i);
+                }
+                angle += 1;
+            }
+            b'>' if paren == 0 && bracket == 0 => {
+                angle = angle.saturating_sub(1);
+                if angle == 0 && i == bytes.len() - 1 {
+                    let start = open_idx?;
+                    return Some((&t[..start], &t[start + 1..bytes.len() - 1]));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn replace_type_angles(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'-' && bytes.get(i + 1) == Some(&b'>') {
+            out.push_str("->");
+            i += 2;
+        } else if b == b'<' {
+            out.push('[');
+            i += 1;
+        } else if b == b'>' {
+            out.push(']');
+            i += 1;
+        } else {
+            let ch = s[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn replace_lifetimes_outside_literals(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' && i + 1 < bytes.len() {
+                let ch = s[i + 1..].chars().next().unwrap_or('\0');
+                out.push('\\');
+                out.push(ch);
+                i += 1 + ch.len_utf8();
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            let ch = s[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if b == b'\'' {
+            if let Some(len) = char_literal_len(&s[i..]) {
+                out.push_str(&s[i..i + len]);
+                i += len;
+                continue;
+            }
+            out.push_str("lifetime ");
+            i += 1;
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
 }
 
 fn replace_type_word(input: &str, from: &str, to: &str) -> String {
@@ -569,6 +1065,14 @@ fn convert_expr_tokens(expr: &str) -> String {
             continue;
         }
 
+        if b == b'\'' {
+            if let Some(len) = char_literal_len(&expr[i..]) {
+                out.push_str(&expr[i..i + len]);
+                i += len;
+                continue;
+            }
+        }
+
         if expr[i..].starts_with("println!") {
             out.push_str("print");
             i += "println!".len();
@@ -582,43 +1086,102 @@ fn convert_expr_tokens(expr: &str) -> String {
             out.push_str("assert");
             i += "assert!".len();
         } else if expr[i..].starts_with("::<") {
-            out.push('[');
-            i += "::<".len();
-            if let Some(gt) = expr[i..].find(">::new()") {
-                let inner = convert_type_expr(&expr[i..i + gt]);
-                out.push_str(&inner);
-                out.push_str("]()");
-                i += gt + ">::new()".len();
+            let after_open = &expr[i + "::<".len()..];
+            if let Some(gt_rel) = find_matching_angle(after_open) {
+                let inner_raw = &after_open[..gt_rel];
+                let inner_conv = convert_type_expr(inner_raw);
+                let after_gt = &after_open[gt_rel + 1..];
+                if let Some(_new_tail) = after_gt.strip_prefix("::new()") {
+                    out.push('[');
+                    out.push_str(&inner_conv);
+                    out.push_str("]()");
+                    i += "::<".len() + gt_rel + ">::new()".len();
+                } else {
+                    out.push('[');
+                    out.push_str(&inner_conv);
+                    out.push(']');
+                    i += "::<".len() + gt_rel + 1;
+                }
+            } else {
+                out.push_str("::<");
+                i += 3;
             }
         } else if expr[i..].starts_with(".await") {
-            // Rewrite `<ident/call>.await` to `await <ident/call>` when simple.
             out.push_str(".await");
             i += ".await".len();
-        } else if expr[i..].starts_with("&mut ") {
-            out.push_str("borrow mutable ");
-            i += "&mut ".len();
-        } else if b == b'&' && !expr[i..].starts_with("&&") {
-            out.push_str("borrow ");
-            i += 1;
         } else if expr[i..].starts_with("&&") {
-            out.push_str("and");
-            i += 2;
+            if is_unary_prefix_position(&out) {
+                if expr[i + 2..].trim_start().starts_with("mut")
+                    && expr[i + 2..]
+                        .trim_start()
+                        .get(3..)
+                        .and_then(|r| r.chars().next())
+                        .is_some_and(|c| !c.is_alphanumeric() && c != '_')
+                {
+                    let rest = expr[i + 2..].trim_start();
+                    let after_mut = rest[3..].trim_start();
+                    let consumed = expr.len() - i - after_mut.len();
+                    out.push_str("borrow borrow mutable ");
+                    i += consumed;
+                } else {
+                    out.push_str("borrow borrow ");
+                    i += 2;
+                }
+            } else {
+                push_spaced_keyword(&mut out, "and", expr.get(i + 2..));
+                i += 2;
+            }
         } else if expr[i..].starts_with("||") {
-            out.push_str("or");
+            if is_unary_prefix_position(&out) {
+                let rest = expr[i + 2..].trim_start();
+                let ws_skip = expr[i + 2..].len() - rest.len();
+                out.push_str("lambda() => ");
+                i += 2 + ws_skip;
+            } else {
+                push_spaced_keyword(&mut out, "or", expr.get(i + 2..));
+                i += 2;
+            }
+        } else if expr[i..].starts_with("&=") {
+            out.push_str("&=");
             i += 2;
+        } else if expr[i..].starts_with("&") {
+            let after_amp = expr[i + 1..].trim_start();
+            if let Some(after_mut) = strip_mut_keyword(after_amp) {
+                let consumed = expr.len() - i - after_mut.len();
+                out.push_str("borrow mutable ");
+                i += consumed;
+            } else {
+                out.push_str("borrow ");
+                i += 1;
+            }
         } else if b == b'|' {
-            if let Some(rel_end) = expr[i + 1..].find('|') {
-                let params = convert_params(&expr[i + 1..i + 1 + rel_end]);
-                let rest = expr[i + 2 + rel_end..].trim_start();
-                out.push_str(&format!("lambda({params}) => "));
-                i = expr.len() - rest.len();
-                continue;
+            if is_unary_prefix_position(&out) {
+                if let Some(rel_end) = expr[i + 1..].find('|') {
+                    let candidate = &expr[i + 1..i + 1 + rel_end];
+                    if looks_like_closure_params(candidate) {
+                        let params = convert_params(candidate);
+                        let rest = expr[i + 2 + rel_end..].trim_start();
+                        out.push_str(&format!("lambda({params}) => "));
+                        i = expr.len() - rest.len();
+                        continue;
+                    }
+                }
             }
             out.push('|');
             i += 1;
         } else if b == b'!' && !expr[i..].starts_with("!=") {
-            out.push_str("not ");
-            i += 1;
+            // Preserve `ident!` macro calls instead of rewriting `!` into `not `.
+            if out
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                out.push('!');
+                i += 1;
+            } else {
+                out.push_str("not ");
+                i += 1;
+            }
         } else if expr[i..].starts_with("::") {
             out.push('.');
             i += 2;
@@ -629,6 +1192,377 @@ fn convert_expr_tokens(expr: &str) -> String {
         }
     }
     out
+}
+
+fn is_unary_prefix_position(out: &str) -> bool {
+    let trimmed = out.trim_end();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if let Some(last) = trimmed.chars().next_back() {
+        if matches!(
+            last,
+            '(' | '['
+                | '{'
+                | ','
+                | '='
+                | ':'
+                | ';'
+                | '!'
+                | '+'
+                | '-'
+                | '*'
+                | '/'
+                | '%'
+                | '<'
+                | '>'
+                | '&'
+                | '|'
+        ) {
+            return true;
+        }
+    }
+    trimmed.ends_with("return")
+        || trimmed.ends_with("=>")
+        || trimmed.ends_with(" and")
+        || trimmed.ends_with(" or")
+        || trimmed.ends_with(" not")
+}
+
+fn push_spaced_keyword(out: &mut String, kw: &str, after: Option<&str>) {
+    if out
+        .chars()
+        .next_back()
+        .is_some_and(|c| !c.is_whitespace() && !matches!(c, '(' | '['))
+    {
+        out.push(' ');
+    }
+    out.push_str(kw);
+    if after
+        .and_then(|s| s.chars().next())
+        .is_some_and(|c| !c.is_whitespace() && !matches!(c, ')' | ']' | ',' | ';'))
+    {
+        out.push(' ');
+    }
+}
+
+fn looks_like_closure_params(candidate: &str) -> bool {
+    let t = candidate.trim();
+    if t.is_empty() {
+        return true;
+    }
+    !t.contains("==")
+        && !t.contains("!=")
+        && !t.contains(';')
+        && !t.contains("||")
+        && !t.contains("&&")
+}
+
+fn char_literal_len(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'\'') || bytes.len() < 3 {
+        return None;
+    }
+    if bytes[1] == b'\\' {
+        let mut i = 2usize;
+        if i >= bytes.len() {
+            return None;
+        }
+        if bytes[i] == b'u' && bytes.get(i + 1) == Some(&b'{') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'}' {
+                if !bytes[i].is_ascii_hexdigit() {
+                    return None;
+                }
+                i += 1;
+            }
+            if bytes.get(i) != Some(&b'}') {
+                return None;
+            }
+            i += 1;
+        } else if bytes[i] == b'x' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return None;
+            }
+            i += 3;
+        } else {
+            let ch = s[i..].chars().next()?;
+            i += ch.len_utf8();
+        }
+        return (bytes.get(i) == Some(&b'\'')).then_some(i + 1);
+    }
+    if bytes[1] == b'\'' {
+        return None;
+    }
+    let ch = s[1..].chars().next()?;
+    let end = 1 + ch.len_utf8();
+    (bytes.get(end) == Some(&b'\'')).then_some(end + 1)
+}
+
+fn find_matching_angle(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut depth = 1usize;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'>') {
+            i += 2;
+            continue;
+        }
+        match bytes[i] {
+            b'<' => depth += 1,
+            b'>' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(i);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn split_trailing_comment(line: &str) -> (&str, Option<&str>) {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if in_str {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            if let Some(len) = char_literal_len(&line[i..]) {
+                i += len;
+                continue;
+            }
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            return (&line[..i], Some(&line[i + 2..]));
+        }
+        i += 1;
+    }
+    (line, None)
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    split_top_level_sep(s, b',')
+}
+
+fn split_top_level_semicolons(s: &str) -> Vec<&str> {
+    split_top_level_sep(s, b';')
+}
+
+fn split_top_level_sep(s: &str, sep: u8) -> Vec<&str> {
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut p = 0usize;
+    let mut b = 0usize;
+    let mut a = 0usize;
+    let mut c = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if in_str {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'>') {
+            i += 2;
+            continue;
+        }
+        match bytes[i] {
+            b'"' => in_str = true,
+            b'\'' => {
+                if let Some(len) = char_literal_len(&s[i..]) {
+                    i += len;
+                    continue;
+                }
+            }
+            b'(' => p += 1,
+            b')' => p = p.saturating_sub(1),
+            b'[' => b += 1,
+            b']' => b = b.saturating_sub(1),
+            b'<' => a += 1,
+            b'>' => a = a.saturating_sub(1),
+            b'{' => c += 1,
+            b'}' => c = c.saturating_sub(1),
+            x if x == sep && p == 0 && b == 0 && a == 0 && c == 0 => {
+                out.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    out.push(&s[start..]);
+    out
+}
+
+fn split_top_level_single<'a>(s: &'a str, pat: &[u8]) -> Option<(&'a str, &'a str)> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut p = 0usize;
+    let mut b = 0usize;
+    let mut a = 0usize;
+    let mut c = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if in_str {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        match bytes[i] {
+            b'"' => {
+                in_str = true;
+                i += 1;
+                continue;
+            }
+            b'\'' => {
+                if let Some(len) = char_literal_len(&s[i..]) {
+                    i += len;
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        if p == 0 && b == 0 && a == 0 && c == 0 && bytes[i..].starts_with(pat) {
+            if pat == b"="
+                && (bytes.get(i + 1) == Some(&b'=')
+                    || bytes.get(i + 1) == Some(&b'>')
+                    || (i > 0
+                        && matches!(
+                            bytes[i - 1],
+                            b'!' | b'<' | b'>' | b'=' | b'+' | b'-' | b'*' | b'/'
+                        )))
+            {
+                i += 1;
+                continue;
+            }
+            if pat == b":" && bytes.get(i + 1) == Some(&b':') {
+                i += 2;
+                continue;
+            }
+            return Some((&s[..i], &s[i + pat.len()..]));
+        }
+        if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'>') {
+            i += 2;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => p += 1,
+            b')' => p = p.saturating_sub(1),
+            b'[' => b += 1,
+            b']' => b = b.saturating_sub(1),
+            b'<' => a += 1,
+            b'>' => a = a.saturating_sub(1),
+            b'{' => c += 1,
+            b'}' => c = c.saturating_sub(1),
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn split_top_level_colon(s: &str) -> Option<(&str, &str)> {
+    split_top_level_single(s, b":")
+}
+
+fn split_top_level_eq(s: &str) -> Option<(&str, &str)> {
+    split_top_level_single(s, b"=")
+}
+
+fn split_top_level_fat_arrow(s: &str) -> Option<(&str, &str)> {
+    split_top_level_single(s, b"=>")
+}
+
+fn split_top_level_semicolon(s: &str) -> Option<(&str, &str)> {
+    split_top_level_single(s, b";")
+}
+
+fn split_inline_brace_block(s: &str) -> Option<(&str, &str)> {
+    if !s.ends_with('}') || s.ends_with("};") {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut open_idx = None;
+    let mut depth = 0usize;
+    while i < bytes.len() {
+        if in_str {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'{' {
+            if depth == 0 {
+                open_idx = Some(i);
+            }
+            depth += 1;
+        } else if bytes[i] == b'}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 && i == bytes.len() - 1 {
+                let open = open_idx?;
+                let header = s[..open].trim();
+                let header_clean = strip_visibility_prefix(header);
+                if is_fn_header(&header_clean)
+                    || header.starts_with("if ")
+                    || header == "else"
+                    || header.starts_with("while ")
+                    || header == "loop"
+                    || header == "unsafe"
+                {
+                    return Some((header, &s[open + 1..bytes.len() - 1]));
+                }
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -650,16 +1584,8 @@ pub fn unified_diff(
         return String::new();
     }
 
-    let old_lines: Vec<&str> = if old_text.is_empty() {
-        Vec::new()
-    } else {
-        old_text.lines().collect()
-    };
-    let new_lines: Vec<&str> = if new_text.is_empty() {
-        Vec::new()
-    } else {
-        new_text.lines().collect()
-    };
+    let old_lines: Vec<&str> = split_diff_lines(old_text);
+    let new_lines: Vec<&str> = split_diff_lines(new_text);
 
     let ops = compute_diff_ops(&old_lines, &new_lines);
     let change_positions: Vec<usize> = ops
@@ -689,7 +1615,10 @@ pub fn unified_diff(
     let mut out = format!("--- {old_label}\n+++ {new_label}\n");
     for (start_chg, end_chg) in groups {
         let win_start = start_chg.saturating_sub(context);
-        let win_end = (end_chg + context + 1).min(ops.len());
+        let win_end = end_chg
+            .saturating_add(context)
+            .saturating_add(1)
+            .min(ops.len());
         let slice = &ops[win_start..win_end];
 
         let mut old_before = 0usize;
@@ -755,71 +1684,103 @@ pub fn unified_diff(
     out
 }
 
+fn split_diff_lines(text: &str) -> Vec<&str> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    if text.ends_with('\n') && lines.last() == Some(&"") {
+        lines.pop();
+    }
+    lines
+}
+
 fn compute_diff_ops(old_lines: &[&str], new_lines: &[&str]) -> Vec<DiffOp> {
     let m = old_lines.len();
     let n = new_lines.len();
-    if m.saturating_mul(n) > 2_000_000 {
-        let mut prefix = 0usize;
-        while prefix < m && prefix < n && old_lines[prefix] == new_lines[prefix] {
-            prefix += 1;
+    if m == 0 {
+        return (0..n).map(DiffOp::Insert).collect();
+    }
+    if n == 0 {
+        return (0..m).map(DiffOp::Delete).collect();
+    }
+
+    let mut prefix = 0usize;
+    while prefix < m && prefix < n && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0usize;
+    while suffix + prefix < m
+        && suffix + prefix < n
+        && old_lines[m - 1 - suffix] == new_lines[n - 1 - suffix]
+    {
+        suffix += 1;
+    }
+
+    let mid_old = &old_lines[prefix..m - suffix];
+    let mid_new = &new_lines[prefix..n - suffix];
+    let mm = mid_old.len();
+    let nn = mid_new.len();
+
+    let mut ops = Vec::with_capacity(m + n);
+    for i in 0..prefix {
+        ops.push(DiffOp::Equal(i, i));
+    }
+
+    if mm == 0 {
+        for j in prefix..(n - suffix) {
+            ops.push(DiffOp::Insert(j));
         }
-        let mut suffix = 0usize;
-        while suffix + prefix < m
-            && suffix + prefix < n
-            && old_lines[m - 1 - suffix] == new_lines[n - 1 - suffix]
-        {
-            suffix += 1;
+    } else if nn == 0 {
+        for i in prefix..(m - suffix) {
+            ops.push(DiffOp::Delete(i));
         }
-        let mut ops = Vec::with_capacity(m + n);
-        for i in 0..prefix {
-            ops.push(DiffOp::Equal(i, i));
-        }
+    } else if mm.saturating_add(1).saturating_mul(nn.saturating_add(1)) > 2_000_000 {
         for i in prefix..(m - suffix) {
             ops.push(DiffOp::Delete(i));
         }
         for j in prefix..(n - suffix) {
             ops.push(DiffOp::Insert(j));
         }
-        for k in 0..suffix {
-            ops.push(DiffOp::Equal(m - suffix + k, n - suffix + k));
+    } else {
+        let stride = nn + 1;
+        let mut dp = vec![0usize; (mm + 1) * stride];
+        for i in (0..mm).rev() {
+            for j in (0..nn).rev() {
+                dp[i * stride + j] = if mid_old[i] == mid_new[j] {
+                    dp[(i + 1) * stride + (j + 1)] + 1
+                } else {
+                    dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
+                };
+            }
         }
-        return ops;
-    }
 
-    let stride = n + 1;
-    let mut dp = vec![0usize; (m + 1) * stride];
-    for i in (0..m).rev() {
-        for j in (0..n).rev() {
-            dp[i * stride + j] = if old_lines[i] == new_lines[j] {
-                dp[(i + 1) * stride + (j + 1)] + 1
+        let (mut i, mut j) = (0usize, 0usize);
+        while i < mm && j < nn {
+            if mid_old[i] == mid_new[j] {
+                ops.push(DiffOp::Equal(prefix + i, prefix + j));
+                i += 1;
+                j += 1;
+            } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
+                ops.push(DiffOp::Delete(prefix + i));
+                i += 1;
             } else {
-                dp[(i + 1) * stride + j].max(dp[i * stride + (j + 1)])
-            };
+                ops.push(DiffOp::Insert(prefix + j));
+                j += 1;
+            }
+        }
+        while i < mm {
+            ops.push(DiffOp::Delete(prefix + i));
+            i += 1;
+        }
+        while j < nn {
+            ops.push(DiffOp::Insert(prefix + j));
+            j += 1;
         }
     }
 
-    let mut ops = Vec::with_capacity(m + n);
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < m && j < n {
-        if old_lines[i] == new_lines[j] {
-            ops.push(DiffOp::Equal(i, j));
-            i += 1;
-            j += 1;
-        } else if dp[(i + 1) * stride + j] >= dp[i * stride + (j + 1)] {
-            ops.push(DiffOp::Delete(i));
-            i += 1;
-        } else {
-            ops.push(DiffOp::Insert(j));
-            j += 1;
-        }
-    }
-    while i < m {
-        ops.push(DiffOp::Delete(i));
-        i += 1;
-    }
-    while j < n {
-        ops.push(DiffOp::Insert(j));
-        j += 1;
+    for k in 0..suffix {
+        ops.push(DiffOp::Equal(m - suffix + k, n - suffix + k));
     }
     ops
 }
@@ -916,6 +1877,36 @@ impl Point {
     }
 
     #[test]
+    fn preserves_fn_arrows_double_borrows_closures_and_char_literals() {
+        let rust = "\
+pub fn apply(f: &dyn Fn(i32) -> i32, items: Vec<&mut i32>) -> Result<(), &'static str> {
+    let bang = '!'; // check & not !
+    let zero = || 42;
+    let mapped = items.iter().collect::<Vec<&i32>>();
+    let dbl = &&zero();
+    return Ok(());
+}
+";
+        let sr = convert_rust_to_simplerust(rust).expect("convert complex ok");
+        assert!(sr.contains("f: borrow dynamic Fn(Int32) -> Int32"));
+        assert!(sr.contains("items: Vector[borrow mutable Int32]"));
+        assert!(sr.contains("-> Result[(), borrow lifetime static str]:"));
+        assert!(sr.contains("let bang = '!' # check & not !"));
+        assert!(sr.contains("let zero = lambda() => 42"));
+        assert!(sr.contains("collect[Vector[borrow Int32]]()"));
+        assert!(sr.contains("let dbl = borrow borrow zero()"));
+    }
+
+    #[test]
+    fn rejects_malformed_enum_and_deep_brace_nesting_safely() {
+        assert!(convert_rust_to_simplerust("").expect("empty").is_empty());
+        assert!(convert_rust_to_simplerust("enum E {\n A) B(\n}\n").is_ok());
+        assert!(convert_rust_to_simplerust("use } {;\n").is_ok());
+        let too_deep = "{\n".repeat(130) + &("}\n".repeat(130));
+        assert!(convert_rust_to_simplerust(&too_deep).is_err());
+    }
+
+    #[test]
     fn unified_diff_shows_readable_simplerust_changes() {
         let old = "public function main():\n    let x = 1\n    print(\"{}\", x)\n";
         let new = "public function main():\n    let mutable x = 2\n    print(\"{}\", x)\n";
@@ -927,5 +1918,7 @@ impl Point {
         assert!(diff.contains("+    let mutable x = 2"));
         assert!(diff.contains(" public function main():"));
         assert!(unified_diff("a/main.sr", "b/main.sr", old, old, 3).is_empty());
+        assert!(unified_diff("a/main.sr", "b/main.sr", "", "x\ny\n", 3).contains("@@ -0,0 +1,2 @@"));
+        assert!(!unified_diff("a/main.sr", "b/main.sr", old, new, usize::MAX).is_empty());
     }
 }
