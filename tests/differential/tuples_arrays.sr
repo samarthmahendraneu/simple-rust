@@ -1,0 +1,11 @@
+function dot2(a: [Int32; 2], b: [Int32; 2]) -> Int32:
+    return a[0] * b[0] + a[1] * b[1]
+
+function swap_pair(p: (Int32, Int32)) -> (Int32, Int32):
+    return (p.1, p.0)
+
+public function main():
+    let x: [Int32; 2] = [3, 4]
+    let y: [Int32; 2] = [2; 2]
+    let swapped = swap_pair((10, 20))
+    print("{} {} {}", dot2(x, y), swapped.0, swapped.1)

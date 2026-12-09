@@ -14,8 +14,8 @@ Milestones advance strictly based on verified exit criteria, never elapsed time.
 - [x] Variables (`let`, `let mutable`), primitive type aliases, functions, expressions, precedence
 - [x] Control flow (`if`/`elif`/`else`, `while`, `for`, `loop`/`break`/`continue`)
 - [x] Collections (`Vector[T]`, `HashMap[K, V]`), structs, enums, `implement` blocks, `match`/`case`
+- [x] Tuple indexing (`t.0`, `t.1.0`) and fixed-size array types/repeat literals (`[T; N]`, `[v; N]`)
 - [ ] Multi-file local modules (`mod` / `import` resolution across `.sr` files)
-- [ ] Tuple indexing (`t.0`) and slice/array type syntax (`[T; N]`)
 
 ## Phase 3 — Rust Semantics *(Core Implemented; Expanding)*
 - [x] Ownership, `borrow`, `borrow mutable`, explicit `lifetime` parameters and `&'a T` annotations
