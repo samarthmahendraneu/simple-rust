@@ -1,0 +1,35 @@
+{
+  "name": "simplerust",
+  "displayName": "SimpleRust",
+  "description": "Syntax highlighting and language support for SimpleRust (.sr) — Rust's power, Python's readability.",
+  "version": "0.2.0",
+  "publisher": "simplerust",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "simplerust",
+        "aliases": [
+          "SimpleRust",
+          "simplerust"
+        ],
+        "extensions": [
+          ".sr"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "simplerust",
+        "scopeName": "source.simplerust",
+        "path": "./syntaxes/simplerust.tmLanguage.json"
+      }
+    ]
+  }
+}

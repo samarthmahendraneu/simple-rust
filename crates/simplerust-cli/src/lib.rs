@@ -1,12 +1,16 @@
+pub mod lsp;
+
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Instant;
 
 use simplerust_ast::{ItemKind, Program};
 use simplerust_codegen::{generate, CodegenOutput, SourceMap};
 use simplerust_diagnostics::SourceFile;
+use simplerust_format::format_source;
 use simplerust_lexer::lex;
 use simplerust_parser::parse;
 use simplerust_reverse::{convert_rust_to_simplerust, migrate_directory, MigrationReport};
@@ -587,4 +591,90 @@ pub fn convert_file(input: &Path, out_path: Option<&Path>) -> Result<String, Str
 /// Recursively migrates a Rust directory into SimpleRust `.sr` files.
 pub fn migrate_dir(src_dir: &Path, dst_dir: &Path) -> Result<MigrationReport, String> {
     migrate_directory(src_dir, dst_dir)
+}
+
+/// Formats a `.sr` file in-place or verifies canonical formatting in check mode.
+pub fn format_file(path: &Path, check_only: bool) -> Result<bool, String> {
+    let original = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
+    let normalized_orig = original.replace("\r\n", "\n").replace('\r', "\n");
+    let formatted = format_source(&original)?;
+    let changed = normalized_orig != formatted;
+    if changed && !check_only {
+        fs::write(path, formatted)
+            .map_err(|e| format!("failed to write '{}': {e}", path.display()))?;
+    }
+    Ok(changed)
+}
+
+#[derive(Debug, Clone)]
+pub struct BenchmarkReport {
+    pub sr_compile_ms: f64,
+    pub rs_compile_ms: f64,
+    pub sr_runs_ms: Vec<f64>,
+    pub rs_runs_ms: Vec<f64>,
+    pub sr_size_bytes: u64,
+    pub rs_size_bytes: u64,
+}
+
+/// Benchmarks `sr_path` (via `build_file(..., release=true)`) against `rs_path` (`rustc -O`).
+pub fn benchmark_pair(
+    sr_path: &Path,
+    rs_path: &Path,
+    runs: usize,
+) -> Result<BenchmarkReport, String> {
+    let runs = runs.max(1);
+    let sr_bin = TempFile::new("bench_sr", "out");
+    let rs_bin = TempFile::new("bench_rs", "out");
+
+    let t0 = Instant::now();
+    build_file(sr_path, &sr_bin.path, true)?;
+    let sr_compile_ms = t0.elapsed().as_secs_f64() * 1000.0;
+
+    let t1 = Instant::now();
+    let rs_build = Command::new("rustc")
+        .arg("-O")
+        .arg("--edition=2021")
+        .arg(rs_path)
+        .arg("-o")
+        .arg(&rs_bin.path)
+        .output()
+        .map_err(|e| format!("failed to invoke rustc: {e}"))?;
+    if !rs_build.status.success() {
+        return Err(String::from_utf8_lossy(&rs_build.stderr).into_owned());
+    }
+    let rs_compile_ms = t1.elapsed().as_secs_f64() * 1000.0;
+
+    let mut sr_runs_ms = Vec::with_capacity(runs);
+    let mut rs_runs_ms = Vec::with_capacity(runs);
+
+    for _ in 0..runs {
+        let s0 = Instant::now();
+        let o_sr = Command::new(&sr_bin.path)
+            .output()
+            .map_err(|e| format!("failed to execute sr benchmark binary: {e}"))?;
+        sr_runs_ms.push(s0.elapsed().as_secs_f64() * 1000.0);
+
+        let r0 = Instant::now();
+        let o_rs = Command::new(&rs_bin.path)
+            .output()
+            .map_err(|e| format!("failed to execute rs benchmark binary: {e}"))?;
+        rs_runs_ms.push(r0.elapsed().as_secs_f64() * 1000.0);
+
+        if o_sr.stdout != o_rs.stdout || o_sr.status.code() != o_rs.status.code() {
+            return Err("benchmark output mismatch between SimpleRust and Rust".to_string());
+        }
+    }
+
+    let sr_size_bytes = fs::metadata(&sr_bin.path).map(|m| m.len()).unwrap_or(0);
+    let rs_size_bytes = fs::metadata(&rs_bin.path).map(|m| m.len()).unwrap_or(0);
+
+    Ok(BenchmarkReport {
+        sr_compile_ms,
+        rs_compile_ms,
+        sr_runs_ms,
+        rs_runs_ms,
+        sr_size_bytes,
+        rs_size_bytes,
+    })
 }

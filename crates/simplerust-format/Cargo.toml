@@ -1,0 +1,14 @@
+[package]
+name = "simplerust-format"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Canonical source formatter for SimpleRust (.sr)"
+
+[dependencies]
+simplerust-diagnostics = { path = "../simplerust-diagnostics" }
+simplerust-lexer = { path = "../simplerust-lexer" }
+simplerust-parser = { path = "../simplerust-parser" }
+
+[lints]
+workspace = true

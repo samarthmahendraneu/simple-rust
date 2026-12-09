@@ -16,6 +16,7 @@ simplerust-diagnostics = { path = "../simplerust-diagnostics" }
 simplerust-lexer = { path = "../simplerust-lexer" }
 simplerust-parser = { path = "../simplerust-parser" }
 simplerust-reverse = { path = "../simplerust-reverse" }
+simplerust-format = { path = "../simplerust-format" }
 
 [lints]
 workspace = true

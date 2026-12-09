@@ -1,0 +1,54 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "SimpleRust",
+  "scopeName": "source.simplerust",
+  "patterns": [
+    {
+      "name": "comment.line.documentation.simplerust",
+      "match": "##(?!#).*$"
+    },
+    {
+      "name": "comment.line.number-sign.simplerust",
+      "match": "#.*$"
+    },
+    {
+      "name": "meta.attribute.simplerust",
+      "match": "@[A-Za-z_][A-Za-z0-9_.:]*(?:\\([^\\)]*\\))?"
+    },
+    {
+      "name": "string.quoted.double.simplerust",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.simplerust",
+          "match": "\\\\."
+        }
+      ]
+    },
+    {
+      "name": "keyword.control.simplerust",
+      "match": "\\b(if|elif|else|while|for|in|loop|break|continue|match|case|return|try|await|pass|unsafe)\\b"
+    },
+    {
+      "name": "keyword.declaration.simplerust",
+      "match": "\\b(public|function|let|mutable|borrow|lifetime|import|module|as|struct|enum|implement|trait|type|dynamic|lambda|move|async|const|extern)\\b"
+    },
+    {
+      "name": "keyword.operator.logical.simplerust",
+      "match": "\\b(and|or|not)\\b"
+    },
+    {
+      "name": "constant.language.simplerust",
+      "match": "\\b(true|false)\\b"
+    },
+    {
+      "name": "support.type.simplerust",
+      "match": "\\b(Int8|Int16|Int32|Int64|Int128|ISize|UInt8|UInt16|UInt32|UInt64|UInt128|USize|Float32|Float64|Bool|Char|Vector|String|HashMap|HashSet|Option|Result|Box|str|Self)\\b"
+    },
+    {
+      "name": "constant.numeric.simplerust",
+      "match": "\\b(0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|[0-9][0-9_]*(\\.[0-9_]+)?([eE][+-]?[0-9_]+)?)\\b"
+    }
+  ]
+}

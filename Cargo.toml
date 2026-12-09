@@ -6,6 +6,7 @@ members = [
     "crates/simplerust-parser",
     "crates/simplerust-codegen",
     "crates/simplerust-reverse",
+    "crates/simplerust-format",
     "crates/simplerust-cli",
 ]
 resolver = "2"

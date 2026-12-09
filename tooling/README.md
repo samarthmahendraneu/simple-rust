@@ -1,6 +1,7 @@
-# SimpleRust Developer Tooling (Phase 6)
+# SimpleRust Developer Tooling
 
-Planned Phase 6 tools:
-- `simplerust format` — Canonical `.sr` formatter
-- `simplerust lsp` — Language Server Protocol server
-- `vscode-simplerust` — Syntax highlighting and diagnostics extension
+Implemented Phase 6 tools:
+- `simplerust format [--check] <file.sr>` (`crates/simplerust-format`) — Canonical 4-space formatter with parse verification
+- `simplerust lsp` (`crates/simplerust-cli/src/lsp.rs`) — Language Server Protocol over stdio (`initialize`, `didOpen`/`didChange` diagnostics, `formatting`, `shutdown`)
+- `simplerust benchmark <file.sr> <ref.rs> [--runs N]` — Release compile-time & runtime parity benchmarking against `rustc -O`
+- `tooling/vscode-simplerust/` — VS Code extension with TextMate grammar and `.sr` indentation configuration

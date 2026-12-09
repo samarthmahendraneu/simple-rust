@@ -16,6 +16,7 @@ dependencies = [
  "simplerust-ast",
  "simplerust-codegen",
  "simplerust-diagnostics",
+ "simplerust-format",
  "simplerust-lexer",
  "simplerust-parser",
  "simplerust-reverse",
@@ -34,6 +35,15 @@ dependencies = [
 [[package]]
 name = "simplerust-diagnostics"
 version = "0.1.0"
+
+[[package]]
+name = "simplerust-format"
+version = "0.1.0"
+dependencies = [
+ "simplerust-diagnostics",
+ "simplerust-lexer",
+ "simplerust-parser",
+]
 
 [[package]]
 name = "simplerust-lexer"

@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use simplerust_cli::{
-    build_cargo_project, build_file, check_file, convert_file, migrate_dir, new_project, run_file,
-    test_file, transpile_file,
+    benchmark_pair, build_cargo_project, build_file, check_file, convert_file, format_file, lsp,
+    migrate_dir, new_project, run_file, test_file, transpile_file,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -28,6 +28,9 @@ COMMANDS:
     new <project_name>                           Scaffold a new SimpleRust project
     convert <file.rs> [-o <out.sr>]              Convert Rust subset to SimpleRust
     migrate <src_dir> -o <dst_dir>               Recursively convert .rs files to .sr
+    format [--check] <file.sr>                   Format SimpleRust source canonically
+    benchmark <file.sr> <ref.rs> [--runs N]      Benchmark SimpleRust against reference Rust
+    lsp                                          Start Language Server Protocol over stdio
     --help, -h                                   Show this help message
     --version, -V                                Show version"
     );
@@ -303,6 +306,92 @@ fn main() -> ExitCode {
                 }
             }
         }
+        "format" => {
+            let mut check_only = false;
+            let mut file_arg: Option<&str> = None;
+            for arg in args.iter().skip(1) {
+                if arg == "--check" {
+                    check_only = true;
+                } else {
+                    file_arg = Some(arg);
+                }
+            }
+            let Some(path) = file_arg else {
+                eprintln!("error: usage: simplerust format [--check] <file.sr>");
+                return ExitCode::FAILURE;
+            };
+            match format_file(Path::new(path), check_only) {
+                Ok(changed) => {
+                    if check_only && changed {
+                        eprintln!("formatting check failed: {path}");
+                        ExitCode::FAILURE
+                    } else {
+                        if !check_only && changed {
+                            println!("formatted: {path}");
+                        }
+                        ExitCode::SUCCESS
+                    }
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "benchmark" => {
+            if args.len() < 3 {
+                eprintln!("error: usage: simplerust benchmark <file.sr> <ref.rs> [--runs N]");
+                return ExitCode::FAILURE;
+            }
+            let mut runs = 5usize;
+            let mut i = 3;
+            while i < args.len() {
+                if args[i] == "--runs" && i + 1 < args.len() {
+                    runs = args[i + 1].parse::<usize>().unwrap_or(5);
+                    i += 2;
+                } else {
+                    eprintln!("error: unknown option '{}'", args[i]);
+                    return ExitCode::FAILURE;
+                }
+            }
+            match benchmark_pair(Path::new(&args[1]), Path::new(&args[2]), runs) {
+                Ok(r) => {
+                    let mut sr_sorted = r.sr_runs_ms.clone();
+                    let mut rs_sorted = r.rs_runs_ms.clone();
+                    sr_sorted.sort_by(|a, b| a.total_cmp(b));
+                    rs_sorted.sort_by(|a, b| a.total_cmp(b));
+                    let sr_med = sr_sorted[sr_sorted.len() / 2];
+                    let rs_med = rs_sorted[rs_sorted.len() / 2];
+                    let sr_mean = r.sr_runs_ms.iter().sum::<f64>() / r.sr_runs_ms.len() as f64;
+                    let rs_mean = r.rs_runs_ms.iter().sum::<f64>() / r.rs_runs_ms.len() as f64;
+                    println!(
+                        "compile_ms: sr={:.2} rs={:.2}\nruntime_median_ms: sr={:.2} rs={:.2}\nruntime_mean_ms: sr={:.2} rs={:.2}\nsize_bytes: sr={} rs={}\nsr_runs_ms: {:?}\nrs_runs_ms: {:?}",
+                        r.sr_compile_ms,
+                        r.rs_compile_ms,
+                        sr_med,
+                        rs_med,
+                        sr_mean,
+                        rs_mean,
+                        r.sr_size_bytes,
+                        r.rs_size_bytes,
+                        r.sr_runs_ms,
+                        r.rs_runs_ms
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "lsp" => match lsp::serve_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("lsp error: {err}");
+                ExitCode::FAILURE
+            }
+        },
         other => {
             eprintln!("error: unknown command '{other}'");
             print_help();
