@@ -1,0 +1,22 @@
+@derive(Debug, Clone, PartialEq)
+struct FixedArray[T, const N: USize]:
+    data: [T; N]
+
+implement[T: Copy, const N: USize] FixedArray[T, N]:
+    function filled(val: T) -> FixedArray[T, N]:
+        return FixedArray { data: [val; N] }
+
+    function len(borrow self) -> USize:
+        return N
+
+extern "C" function c_identity(x: Int32) -> Int32:
+    return x
+
+public function main():
+    let a: FixedArray[Int32, 4] = FixedArray.filled(7)
+    let b = a.clone()
+    let raw: borrow Int32 = borrow a.data[0]
+    let mutable unsafe_val = 0
+    unsafe:
+        unsafe_val = c_identity(*raw)
+    print("{} {} {}", a == b, a.len(), unsafe_val)

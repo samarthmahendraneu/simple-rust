@@ -10,8 +10,9 @@ pub enum TokenKind {
     Dedent,
     Eof,
 
-    // Comments
+    // Comments & attributes
     DocComment(String),
+    Attribute(String),
 
     // Identifiers & literals
     Ident(String),
@@ -51,6 +52,11 @@ pub enum TokenKind {
     Dynamic,
     Lambda,
     Move,
+    Async,
+    Await,
+    Unsafe,
+    Const,
+    Extern,
     And,
     Or,
     Not,
@@ -199,6 +205,9 @@ impl<'a> Lexer<'a> {
                 b'#' => {
                     self.lex_comment();
                 }
+                b'@' => {
+                    self.lex_attribute();
+                }
                 b'"' => {
                     self.lex_string();
                 }
@@ -236,7 +245,10 @@ impl<'a> Lexer<'a> {
         if let Some(last) = self.tokens.last() {
             if !matches!(
                 last.kind,
-                TokenKind::Newline | TokenKind::Dedent | TokenKind::DocComment(_)
+                TokenKind::Newline
+                    | TokenKind::Dedent
+                    | TokenKind::DocComment(_)
+                    | TokenKind::Attribute(_)
             ) {
                 self.tokens.push(Token::new(
                     TokenKind::Newline,
@@ -403,6 +415,94 @@ impl<'a> Lexer<'a> {
             }
         } else {
             self.skip_to_eol();
+        }
+    }
+
+    fn lex_attribute(&mut self) {
+        let start = self.pos;
+        self.pos += 1; // '@'
+        let raw_start = self.pos;
+        while let Some(b) = self.peek_byte() {
+            if b.is_ascii_alphanumeric() || b == b'_' || b == b':' || b == b'.' {
+                self.pos += 1;
+            } else {
+                break;
+            }
+        }
+        if self.pos == raw_start {
+            self.diagnostics.push(Diagnostic::error(
+                "E0005",
+                "expected attribute name after '@'",
+                Span::new(start, self.pos),
+            ));
+            return;
+        }
+        if self.peek_byte() == Some(b'(') {
+            let mut paren_depth = 0usize;
+            let mut in_str = false;
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                if in_str {
+                    if b == b'\\' && self.pos + 1 < self.bytes.len() {
+                        let ch = self.src[self.pos + 1..].chars().next().unwrap_or('\0');
+                        self.pos += 1 + ch.len_utf8();
+                        continue;
+                    }
+                    if b == b'"' {
+                        in_str = false;
+                    }
+                    let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
+                    self.pos += ch.len_utf8();
+                    continue;
+                }
+                match b {
+                    b'"' => {
+                        in_str = true;
+                        self.pos += 1;
+                    }
+                    b'(' => {
+                        paren_depth += 1;
+                        self.pos += 1;
+                    }
+                    b')' => {
+                        paren_depth -= 1;
+                        self.pos += 1;
+                        if paren_depth == 0 {
+                            break;
+                        }
+                    }
+                    b'\n' | b'\r' => break,
+                    _ => {
+                        let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
+                        self.pos += ch.len_utf8();
+                    }
+                }
+            }
+            if paren_depth != 0 {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0004",
+                    "unterminated attribute argument list",
+                    Span::new(start, self.pos),
+                ));
+                return;
+            }
+        }
+        let raw = self.src[raw_start..self.pos].replace('.', "::");
+        self.tokens.push(Token::new(
+            TokenKind::Attribute(raw),
+            Span::new(start, self.pos),
+        ));
+        while matches!(self.peek_byte(), Some(b' ')) {
+            self.pos += 1;
+        }
+        if self.peek_byte() == Some(b'\r') {
+            self.pos += 1;
+        }
+        if self.peek_byte() == Some(b'\n') {
+            self.pos += 1;
+        }
+        if self.bracket_depth == 0 {
+            self.at_line_start = true;
         }
     }
 
@@ -645,6 +745,11 @@ impl<'a> Lexer<'a> {
             "dynamic" => TokenKind::Dynamic,
             "lambda" => TokenKind::Lambda,
             "move" => TokenKind::Move,
+            "async" => TokenKind::Async,
+            "await" => TokenKind::Await,
+            "unsafe" => TokenKind::Unsafe,
+            "const" => TokenKind::Const,
+            "extern" => TokenKind::Extern,
             "and" => TokenKind::And,
             "or" => TokenKind::Or,
             "not" => TokenKind::Not,

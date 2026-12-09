@@ -1,0 +1,9 @@
+async function compute_async(x: Int32) -> Int32:
+    return x + 1
+
+public async function run_async() -> Int32:
+    let val = await compute_async(41)
+    return val
+
+public function main():
+    let _fut = run_async()

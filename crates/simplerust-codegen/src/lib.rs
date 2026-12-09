@@ -195,6 +195,9 @@ impl Generator {
 
     fn emit_item(&mut self, item: &Item) {
         self.emit_doc_comments(&item.doc_comments, item.span);
+        for attr in &item.attributes {
+            self.push_line(&format!("#[{}]", attr.raw), attr.span);
+        }
         match &item.kind {
             ItemKind::Import(imp) => {
                 let base = imp.path.join("::");
@@ -252,6 +255,9 @@ impl Generator {
                         format!("{name}: {}", b.join(" + "))
                     }
                 }
+                GenericParamKind::Const { name, ty } => {
+                    format!("const {name}: {}", self.format_type(ty))
+                }
             })
             .collect();
         format!("<{}>", parts.join(", "))
@@ -260,6 +266,11 @@ impl Generator {
     fn emit_function(&mut self, func: &FunctionDecl) {
         self.push_scope();
         let vis = if func.is_public { "pub " } else { "" };
+        let async_kw = if func.is_async { "async " } else { "" };
+        let abi_kw = match &func.abi {
+            Some(abi) => format!("extern \"{abi}\" "),
+            None => String::new(),
+        };
         let gen = self.emit_generics(&func.generics);
         let params: Vec<String> = func
             .params
@@ -297,7 +308,11 @@ impl Generator {
         };
 
         self.push_line(
-            &format!("{vis}fn {}{gen}({}){ret} {{", func.name, params.join(", ")),
+            &format!(
+                "{vis}{async_kw}{abi_kw}fn {}{gen}({}){ret} {{",
+                func.name,
+                params.join(", ")
+            ),
             func.span,
         );
         self.indent += 1;
@@ -603,6 +618,17 @@ impl Generator {
                 self.indent -= 1;
                 self.push_line("}", stmt.span);
             }
+            StmtKind::Unsafe { body } => {
+                self.push_line("unsafe {", stmt.span);
+                self.indent += 1;
+                self.push_scope();
+                for s in body {
+                    self.emit_stmt(s);
+                }
+                self.pop_scope();
+                self.indent -= 1;
+                self.push_line("}", stmt.span);
+            }
             StmtKind::Break => self.push_line("break;", stmt.span),
             StmtKind::Continue => self.push_line("continue;", stmt.span),
             StmtKind::Pass => self.push_line("// pass", stmt.span),
@@ -668,6 +694,9 @@ impl Generator {
                 }
                 _ => format!("{}?", self.format_expr(inner)),
             },
+            ExprKind::Await(inner) => {
+                format!("({}).await", self.format_expr(inner))
+            }
             ExprKind::Unary { op, expr } => {
                 let op_str = match op {
                     UnaryOp::Neg => "-",
@@ -725,6 +754,11 @@ impl Generator {
                                 "eprintln!"
                             };
                             return self.format_print_macro(macro_name, args);
+                        }
+                        if name == "panic" || name == "assert" {
+                            let arg_strs: Vec<String> =
+                                args.iter().map(|a| self.format_expr(a)).collect();
+                            return format!("{name}!({})", arg_strs.join(", "));
                         }
                     }
                 }
@@ -840,6 +874,7 @@ impl Generator {
     fn format_type(&self, ty: &Type) -> String {
         match &ty.kind {
             TypeKind::Unit => "()".to_string(),
+            TypeKind::ConstExpr(expr) => self.format_expr(expr),
             TypeKind::Slice(inner) => format!("[{}]", self.format_type(inner)),
             TypeKind::Array { elem, len } => {
                 format!("[{}; {}]", self.format_type(elem), self.format_expr(len))

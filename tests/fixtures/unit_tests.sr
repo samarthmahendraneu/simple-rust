@@ -1,0 +1,8 @@
+function add(a: Int32, b: Int32) -> Int32:
+    return a + b
+
+@test
+function test_addition():
+    let res = add(20, 22)
+    if res != 42:
+        panic("unexpected result")

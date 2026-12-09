@@ -33,6 +33,12 @@ This specification defines the currently implemented syntax and exact Rust lower
 | `type` | `type` | Associated type declaration (`trait`) or binding (`implement`) |
 | `dynamic` | `dyn` | Dynamic trait object prefix (`dynamic Trait` -> `dyn Trait`) |
 | `lambda` / `move lambda` | `\|...\|` / `move \|...\|` | Closure expression (`lambda(x) => x + 1`) |
+| `@attr(...)` | `#[attr(...)]` | Item or method attribute (`@derive(Debug)`, `@test`, `@cfg(...)`) |
+| `async` / `await` | `async` / `.await` | Async function and prefix await expression |
+| `unsafe:` | `unsafe { ... }` | Explicit unsafe block (never emitted automatically) |
+| `const N: T` | `const N: T` | Const generic parameter |
+| `extern "C"` | `extern "C"` | ABI function declaration for FFI |
+| `assert` / `panic` | `assert!` / `panic!` | Assertion and panic builtin lowering |
 | `import` | `use` | Module/item import |
 | `module` | `mod` | Submodule declaration (resolves `<name>.sr` or `<name>/mod.sr`) |
 | `as` | `as` | Import aliasing or type cast |

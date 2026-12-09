@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use simplerust_cli::{check_file, run_file};
+use simplerust_cli::{build_cargo_project, check_file, new_project, run_file, test_file, TempDir};
 
 fn workspace_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -86,4 +86,33 @@ fn multi_file_modules_compile_check_and_run() {
     let output = run_file(&main_sr, false, &[]).expect("multi-file run_file should pass");
     assert!(output.status.success());
     assert_eq!(String::from_utf8_lossy(&output.stdout), "42 21\n");
+}
+
+#[test]
+fn test_runner_async_check_and_cargo_bridge_work() {
+    let unit_sr = workspace_root().join("tests/fixtures/unit_tests.sr");
+    let test_out = test_file(&unit_sr).expect("test_file should pass");
+    assert!(
+        test_out.status.success(),
+        "unit_tests.sr failed:\n{}",
+        String::from_utf8_lossy(&test_out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&test_out.stdout);
+    assert!(stdout.contains("test_addition ... ok"), "got:\n{stdout}");
+
+    let async_sr = workspace_root().join("tests/fixtures/async_check.sr");
+    check_file(&async_sr).expect("async_check.sr should type-check via rustc");
+
+    let tmp = TempDir::new("cargo_bridge").expect("temp dir");
+    let proj = new_project(&tmp.path, "demo_cargo").expect("new_project");
+    let bin = build_cargo_project(&proj, false).expect("build_cargo_project should succeed");
+    assert!(bin.exists(), "expected built binary at {}", bin.display());
+    let run_out = std::process::Command::new(&bin)
+        .output()
+        .expect("run cargo-built binary");
+    assert!(run_out.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&run_out.stdout),
+        "Hello from SimpleRust!\n"
+    );
 }

@@ -3,7 +3,10 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use simplerust_cli::{build_file, check_file, convert_file, new_project, run_file, transpile_file};
+use simplerust_cli::{
+    build_cargo_project, build_file, check_file, convert_file, new_project, run_file, test_file,
+    transpile_file,
+};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -20,6 +23,8 @@ COMMANDS:
     check <file.sr>                              Type-check and borrow-check via rustc
     build <file.sr> [-o <out>] [--release]       Build native executable
     run <file.sr> [--release] [-- <args>...]     Build and run executable
+    test <file.sr>                               Compile and run @test functions
+    cargo-build [dir] [--release]                Generate Cargo project and build offline
     new <project_name>                           Scaffold a new SimpleRust project
     convert <file.rs> [-o <out.sr>]              Convert Rust subset to SimpleRust
     --help, -h                                   Show this help message
@@ -168,6 +173,48 @@ fn main() -> ExitCode {
                     } else {
                         ExitCode::FAILURE
                     }
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "test" => {
+            if args.len() < 2 {
+                eprintln!("error: missing input file for 'test'");
+                return ExitCode::FAILURE;
+            }
+            match test_file(Path::new(&args[1])) {
+                Ok(output) => {
+                    let _ = io::stdout().write_all(&output.stdout);
+                    let _ = io::stderr().write_all(&output.stderr);
+                    if output.status.success() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    }
+                }
+                Err(err) => {
+                    eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "cargo-build" => {
+            let mut dir = Path::new(".");
+            let mut release = false;
+            for arg in args.iter().skip(1) {
+                if arg == "--release" {
+                    release = true;
+                } else {
+                    dir = Path::new(arg);
+                }
+            }
+            match build_cargo_project(dir, release) {
+                Ok(bin) => {
+                    println!("cargo built: {}", bin.display());
+                    ExitCode::SUCCESS
                 }
                 Err(err) => {
                     eprintln!("{err}");

@@ -3,7 +3,8 @@
 This document defines the exact grammar accepted by `simplerust-parser` in v0.1.0-alpha.
 
 ```ebnf
-Program         ::= (DocComment? Item | NEWLINE)* EOF ;
+Program         ::= ((DocComment | Attribute)* Item | NEWLINE)* EOF ;
+Attribute       ::= "@" IDENT ("::" IDENT)* ("(" ... ")")? NEWLINE ;
 
 Item            ::= ImportStmt
                   | ModuleDecl
@@ -20,9 +21,10 @@ ModulePath      ::= IDENT (("." | "::") IDENT)* ;
 
 GenericParams   ::= "[" GenericParam ("," GenericParam)* ","? "]" ;
 GenericParam    ::= "lifetime" IDENT
+                  | "const" IDENT ":" Type
                   | IDENT (":" Type ("+" Type)*)? ;
 
-FunctionDecl    ::= "public"? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? ":" Block ;
+FunctionDecl    ::= "public"? ("extern" STRING?)? "async"? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? ":" Block ;
 ParamList       ::= Param ("," Param)* ","? ;
 Param           ::= ("borrow" "mutable"?)? "self"
                   | "mutable"? IDENT ":" Type ;
@@ -47,6 +49,7 @@ Statement       ::= LetStmt
                   | LoopStmt
                   | ForStmt
                   | MatchStmt
+                  | "unsafe" ":" Block
                   | "break" NEWLINE
                   | "continue" NEWLINE
                   | "pass" NEWLINE
@@ -86,7 +89,7 @@ CmpExpr         ::= RangeExpr ( ("==" | "!=" | "<" | "<=" | ">" | ">=") RangeExp
 RangeExpr       ::= AddExpr ( (".." | "..=") AddExpr )* ;
 AddExpr         ::= MulExpr ( ("+" | "-") MulExpr )* ;
 MulExpr         ::= UnaryExpr ( ("*" | "/" | "%") UnaryExpr )* ;
-UnaryExpr       ::= ("-" | "not" | "*" | "borrow" "mutable"? | "try") UnaryExpr | PostfixExpr ;
+UnaryExpr       ::= ("-" | "not" | "*" | "borrow" "mutable"? | "try" | "await") UnaryExpr | PostfixExpr ;
 PostfixExpr     ::= PrimaryExpr ( CallSuffix | GenericCallSuffix | "." (IDENT | INT) | "[" Expr "]" | "?" )* ;
 CallSuffix      ::= "(" ArgList? ")" ;
 GenericCallSuffix ::= "[" TypeList "]" "(" ArgList? ")" ;

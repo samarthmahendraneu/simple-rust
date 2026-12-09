@@ -379,6 +379,164 @@ pub fn run_file(input: &Path, release: bool, args: &[String]) -> Result<Output, 
         .map_err(|e| format!("failed to execute compiled binary: {e}"))
 }
 
+/// Compiles and executes `@test` functions in a `.sr` file using `rustc --test`.
+pub fn test_file(input: &Path) -> Result<Output, String> {
+    let source = fs::read_to_string(input)
+        .map_err(|e| format!("failed to read '{}': {e}", input.display()))?;
+    let sr_name = input.display().to_string();
+    let (program, _) = compile_source_with_ast(&sr_name, &source)?;
+    let has_modules = program
+        .items
+        .iter()
+        .any(|it| matches!(it.kind, ItemKind::Module(_)));
+
+    let temp_bin = TempFile::new("test_bin", "out");
+    if has_modules {
+        let temp_dir = TempDir::new("test_mod")?;
+        let root_rs = temp_dir.path.join("main.rs");
+        let mut visited = HashSet::new();
+        let mut mappings = Vec::new();
+        transpile_module_tree(input, &root_rs, &mut visited, &mut mappings)?;
+
+        let compile = Command::new("rustc")
+            .arg("--edition=2021")
+            .arg("--test")
+            .arg(&root_rs)
+            .arg("-o")
+            .arg(&temp_bin.path)
+            .output()
+            .map_err(|e| format!("failed to invoke rustc --test: {e}"))?;
+        if !compile.status.success() {
+            let stderr = String::from_utf8_lossy(&compile.stderr);
+            return Err(remap_multi_file_diagnostics(&stderr, &mappings));
+        }
+    } else {
+        let sr_file = SourceFile::new(&sr_name, &source);
+        let compiled = compile_source(&sr_name, &source)?;
+        let temp_rs = TempFile::new("test_src", "rs");
+        fs::write(&temp_rs.path, &compiled.rust_code)
+            .map_err(|e| format!("failed to write temp Rust test file: {e}"))?;
+
+        let compile = Command::new("rustc")
+            .arg("--edition=2021")
+            .arg("--test")
+            .arg(&temp_rs.path)
+            .arg("-o")
+            .arg(&temp_bin.path)
+            .output()
+            .map_err(|e| format!("failed to invoke rustc --test: {e}"))?;
+        if !compile.status.success() {
+            let stderr = String::from_utf8_lossy(&compile.stderr);
+            return Err(remap_rustc_diagnostics(
+                &stderr,
+                &temp_rs.path,
+                &sr_name,
+                &sr_file,
+                &compiled.source_map,
+            ));
+        }
+    }
+
+    Command::new(&temp_bin.path)
+        .output()
+        .map_err(|e| format!("failed to execute test binary: {e}"))
+}
+
+/// Generates a Cargo package inside `<project_dir>/.simplerust` from `simplerust.toml`
+/// and `src/main.sr` and builds it via `cargo build --offline`.
+pub fn build_cargo_project(project_dir: &Path, release: bool) -> Result<PathBuf, String> {
+    let manifest_path = project_dir.join("simplerust.toml");
+    let manifest_src = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("failed to read '{}': {e}", manifest_path.display()))?;
+    let main_sr = project_dir.join("src").join("main.sr");
+    if !main_sr.exists() {
+        return Err(format!("missing entry file '{}'", main_sr.display()));
+    }
+
+    let pkg_name =
+        parse_toml_field(&manifest_src, "name").unwrap_or_else(|| "simplerust_app".to_string());
+    let pkg_version =
+        parse_toml_field(&manifest_src, "version").unwrap_or_else(|| "0.1.0".to_string());
+    let pkg_edition =
+        parse_toml_field(&manifest_src, "edition").unwrap_or_else(|| "2021".to_string());
+    let deps_block = extract_toml_section(&manifest_src, "[dependencies]");
+
+    let cargo_root = project_dir.join(".simplerust");
+    let src_dir = cargo_root.join("src");
+    fs::create_dir_all(&src_dir)
+        .map_err(|e| format!("failed to create '{}': {e}", src_dir.display()))?;
+
+    let mut cargo_toml = format!(
+        "[package]\nname = \"{pkg_name}\"\nversion = \"{pkg_version}\"\nedition = \"{pkg_edition}\"\n\n[workspace]\n"
+    );
+    if !deps_block.is_empty() {
+        cargo_toml.push('\n');
+        cargo_toml.push_str(&deps_block);
+        cargo_toml.push('\n');
+    }
+    fs::write(cargo_root.join("Cargo.toml"), cargo_toml)
+        .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
+
+    let mut visited = HashSet::new();
+    let mut mappings = Vec::new();
+    let root_rs = src_dir.join("main.rs");
+    transpile_module_tree(&main_sr, &root_rs, &mut visited, &mut mappings)?;
+
+    let mut cmd = Command::new("cargo");
+    cmd.arg("build")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(cargo_root.join("Cargo.toml"));
+    if release {
+        cmd.arg("--release");
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to invoke cargo build: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(remap_multi_file_diagnostics(&stderr, &mappings));
+    }
+
+    let profile = if release { "release" } else { "debug" };
+    Ok(cargo_root.join("target").join(profile).join(pkg_name))
+}
+
+fn parse_toml_field(src: &str, key: &str) -> Option<String> {
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix(key) {
+            let rest = rest.trim_start();
+            if let Some(val) = rest.strip_prefix('=') {
+                let val = val.trim().trim_matches('"');
+                if !val.is_empty() {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_toml_section(src: &str, header: &str) -> String {
+    let mut collecting = false;
+    let mut lines = Vec::new();
+    for line in src.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            if trimmed == header {
+                collecting = true;
+                lines.push(trimmed.to_string());
+            } else if collecting {
+                break;
+            }
+        } else if collecting {
+            lines.push(line.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
 /// Creates a new SimpleRust project directory with safe path-traversal validation.
 pub fn new_project(parent: &Path, name: &str) -> Result<PathBuf, String> {
     if name.is_empty()

@@ -1,0 +1,18 @@
+@derive(Debug, PartialEq)
+struct Buf[const N: USize]:
+    items: [Int32; N]
+
+implement[const N: USize] Buf[N]:
+    function size(borrow self) -> USize:
+        return N
+
+extern "C" function double_c(x: Int32) -> Int32:
+    return x * 2
+
+public function main():
+    let b1 = Buf { items: [3; 4] }
+    let b2 = Buf { items: [3, 3, 3, 3] }
+    let mutable out = 0
+    unsafe:
+        out = double_c(b1.items[0])
+    print("{} {} {}", b1 == b2, b1.size(), out)

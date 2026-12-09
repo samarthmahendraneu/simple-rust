@@ -5,9 +5,16 @@ pub struct Program {
     pub items: Vec<Item>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attribute {
+    pub raw: String,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub doc_comments: Vec<String>,
+    pub attributes: Vec<Attribute>,
     pub kind: ItemKind,
     pub span: Span,
 }
@@ -54,11 +61,14 @@ pub struct GenericParam {
 pub enum GenericParamKind {
     Lifetime(String),
     Type { name: String, bounds: Vec<Type> },
+    Const { name: String, ty: Type },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FunctionDecl {
     pub is_public: bool,
+    pub is_async: bool,
+    pub abi: Option<String>,
     pub name: String,
     pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
@@ -192,6 +202,7 @@ pub enum TypeKind {
         elem: Box<Type>,
         len: Box<Expr>,
     },
+    ConstExpr(Box<Expr>),
     Unit,
 }
 
@@ -256,6 +267,9 @@ pub enum StmtKind {
         expr: Expr,
         arms: Vec<MatchArm>,
     },
+    Unsafe {
+        body: Vec<Stmt>,
+    },
     Break,
     Continue,
     Pass,
@@ -299,6 +313,7 @@ pub enum ExprKind {
         expr: Box<Expr>,
     },
     Try(Box<Expr>),
+    Await(Box<Expr>),
     Unary {
         op: UnaryOp,
         expr: Box<Expr>,
