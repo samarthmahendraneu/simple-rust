@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use simplerust_cli::{compile_source, TempFile};
+use simplerust_cli::{compile_source, migrate_dir, TempDir, TempFile};
 use simplerust_reverse::convert_rust_to_simplerust;
 
 fn workspace_root() -> PathBuf {
@@ -14,14 +14,11 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
-#[test]
-fn rust_to_simplerust_to_rust_roundtrip_preserves_behavior() {
-    let rust_path = workspace_root().join("tests/fixtures/roundtrip_basic.rs");
-    let rust_src = fs::read_to_string(&rust_path).expect("read roundtrip_basic.rs");
-
+fn verify_roundtrip(rust_path: &std::path::Path) {
+    let rust_src = fs::read_to_string(rust_path).expect("read rust fixture");
     let sr_src = convert_rust_to_simplerust(&rust_src).expect("reverse conversion succeeds");
-    let compiled = compile_source("roundtrip_basic.sr", &sr_src)
-        .unwrap_or_else(|e| panic!("roundtrip SimpleRust failed to compile:\n{sr_src}\n\n{e}"));
+    let compiled = compile_source("roundtrip.sr", &sr_src)
+        .unwrap_or_else(|e| panic!("roundtrip SimpleRust failed:\n{sr_src}\n\n{e}"));
 
     let orig_bin = TempFile::new("rt_orig", "out");
     let round_rs = TempFile::new("rt_gen", "rs");
@@ -31,7 +28,7 @@ fn rust_to_simplerust_to_rust_roundtrip_preserves_behavior() {
 
     let orig_build = Command::new("rustc")
         .arg("--edition=2021")
-        .arg(&rust_path)
+        .arg(rust_path)
         .arg("-o")
         .arg(&orig_bin.path)
         .output()
@@ -56,4 +53,32 @@ fn rust_to_simplerust_to_rust_roundtrip_preserves_behavior() {
     let gen_run = Command::new(&round_bin.path).output().expect("run gen");
     assert_eq!(orig_run.status.code(), gen_run.status.code());
     assert_eq!(orig_run.stdout, gen_run.stdout);
+}
+
+#[test]
+fn rust_to_simplerust_to_rust_roundtrip_preserves_behavior() {
+    verify_roundtrip(&workspace_root().join("tests/fixtures/roundtrip_basic.rs"));
+    verify_roundtrip(&workspace_root().join("tests/fixtures/roundtrip_structs_match.rs"));
+}
+
+#[test]
+fn migrate_directory_converts_fixtures() {
+    let src_dir = TempDir::new("mig_src").expect("src dir");
+    let dst_dir = TempDir::new("mig_dst").expect("dst dir");
+    fs::copy(
+        workspace_root().join("tests/fixtures/roundtrip_basic.rs"),
+        src_dir.path.join("basic.rs"),
+    )
+    .expect("copy basic");
+    fs::copy(
+        workspace_root().join("tests/fixtures/roundtrip_structs_match.rs"),
+        src_dir.path.join("structs.rs"),
+    )
+    .expect("copy structs");
+
+    let report = migrate_dir(&src_dir.path, &dst_dir.path).expect("migrate_dir succeeds");
+    assert_eq!(report.converted, 2);
+    assert!(report.failed.is_empty());
+    assert!(dst_dir.path.join("basic.sr").exists());
+    assert!(dst_dir.path.join("structs.sr").exists());
 }

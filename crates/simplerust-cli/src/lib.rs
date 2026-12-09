@@ -9,7 +9,7 @@ use simplerust_codegen::{generate, CodegenOutput, SourceMap};
 use simplerust_diagnostics::SourceFile;
 use simplerust_lexer::lex;
 use simplerust_parser::parse;
-use simplerust_reverse::convert_rust_to_simplerust;
+use simplerust_reverse::{convert_rust_to_simplerust, migrate_directory, MigrationReport};
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -582,4 +582,9 @@ pub fn convert_file(input: &Path, out_path: Option<&Path>) -> Result<String, Str
         fs::write(out, &sr).map_err(|e| format!("failed to write '{}': {e}", out.display()))?;
     }
     Ok(sr)
+}
+
+/// Recursively migrates a Rust directory into SimpleRust `.sr` files.
+pub fn migrate_dir(src_dir: &Path, dst_dir: &Path) -> Result<MigrationReport, String> {
+    migrate_directory(src_dir, dst_dir)
 }

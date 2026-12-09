@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use simplerust_cli::{
-    build_cargo_project, build_file, check_file, convert_file, new_project, run_file, test_file,
-    transpile_file,
+    build_cargo_project, build_file, check_file, convert_file, migrate_dir, new_project, run_file,
+    test_file, transpile_file,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -27,6 +27,7 @@ COMMANDS:
     cargo-build [dir] [--release]                Generate Cargo project and build offline
     new <project_name>                           Scaffold a new SimpleRust project
     convert <file.rs> [-o <out.sr>]              Convert Rust subset to SimpleRust
+    migrate <src_dir> -o <dst_dir>               Recursively convert .rs files to .sr
     --help, -h                                   Show this help message
     --version, -V                                Show version"
     );
@@ -268,6 +269,33 @@ fn main() -> ExitCode {
                         print!("{sr}");
                     }
                     ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "migrate" => {
+            if args.len() < 4 || args[2] != "-o" {
+                eprintln!("error: usage: simplerust migrate <src_dir> -o <dst_dir>");
+                return ExitCode::FAILURE;
+            }
+            match migrate_dir(Path::new(&args[1]), Path::new(&args[3])) {
+                Ok(report) => {
+                    println!(
+                        "migrated {} file(s) ({} failed)",
+                        report.converted,
+                        report.failed.len()
+                    );
+                    if report.failed.is_empty() {
+                        ExitCode::SUCCESS
+                    } else {
+                        for (path, err) in &report.failed {
+                            eprintln!("failed {}: {err}", path.display());
+                        }
+                        ExitCode::FAILURE
+                    }
                 }
                 Err(err) => {
                     eprintln!("error: {err}");
