@@ -12,7 +12,10 @@ pub enum TokenKind {
 
     // Comments & attributes
     DocComment(String),
+    Comment(String),
     Attribute(String),
+    MacroArgs { delim: char, body: String },
+    RawRust(String),
 
     // Identifiers & literals
     Ident(String),
@@ -57,6 +60,8 @@ pub enum TokenKind {
     Unsafe,
     Const,
     Extern,
+    Static,
+    Where,
     And,
     Or,
     Not,
@@ -81,6 +86,7 @@ pub enum TokenKind {
     DotDot,
     DotDotEq,
     Question,
+    Pipe,
 
     // Operators & assignment
     Plus,
@@ -221,7 +227,7 @@ impl<'a> Lexer<'a> {
                     self.lex_ident_or_keyword();
                 }
                 b'(' | b'[' | b'{' | b')' | b']' | b'}' | b':' | b';' | b',' | b'.' | b'?'
-                | b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'!' | b'<' | b'>' => {
+                | b'+' | b'-' | b'*' | b'/' | b'%' | b'=' | b'!' | b'<' | b'>' | b'|' => {
                     self.lex_punctuation();
                 }
                 _ => {
@@ -248,7 +254,9 @@ impl<'a> Lexer<'a> {
                 TokenKind::Newline
                     | TokenKind::Dedent
                     | TokenKind::DocComment(_)
+                    | TokenKind::Comment(_)
                     | TokenKind::Attribute(_)
+                    | TokenKind::RawRust(_)
             ) {
                 self.tokens.push(Token::new(
                     TokenKind::Newline,
@@ -282,6 +290,7 @@ impl<'a> Lexer<'a> {
     }
 
     fn process_leading_indentation(&mut self) {
+        let mut pending_comments: Vec<(usize, String, Span)> = Vec::new();
         loop {
             let line_start = self.pos;
             let mut indent = 0usize;
@@ -309,10 +318,16 @@ impl<'a> Lexer<'a> {
 
             if self.pos >= self.bytes.len() {
                 self.at_line_start = false;
+                let current = *self.indent_stack.last().unwrap_or(&0);
+                for (c_indent, body, span) in pending_comments {
+                    if c_indent >= current {
+                        self.tokens.push(Token::new(TokenKind::Comment(body), span));
+                    }
+                }
                 return;
             }
 
-            // Skip blank lines
+            // Skip blank lines and buffer regular comments until the next code line settles indentation.
             match self.bytes[self.pos] {
                 b'\r' => {
                     self.pos += if self.peek_byte_at(1) == Some(b'\n') {
@@ -332,7 +347,10 @@ impl<'a> Lexer<'a> {
                     let is_doc =
                         self.peek_byte_at(1) == Some(b'#') && self.peek_byte_at(2) != Some(b'#');
                     if !is_doc {
+                        let c_start = self.pos + 1;
                         self.skip_to_eol();
+                        let body = self.src[c_start..self.pos].trim().to_string();
+                        pending_comments.push((indent, body, Span::new(line_start, self.pos)));
                         if self.peek_byte() == Some(b'\r') {
                             self.pos += 1;
                         }
@@ -361,8 +379,20 @@ impl<'a> Lexer<'a> {
                     TokenKind::Indent,
                     Span::new(line_start, self.pos),
                 ));
+                for (c_indent, body, span) in pending_comments {
+                    if c_indent >= indent {
+                        self.tokens.push(Token::new(TokenKind::Comment(body), span));
+                    }
+                }
             } else if indent < current {
+                let mut idx = 0usize;
                 while self.indent_stack.last().copied().unwrap_or(0) > indent {
+                    let top = *self.indent_stack.last().unwrap_or(&0);
+                    while idx < pending_comments.len() && pending_comments[idx].0 >= top {
+                        let (_, body, span) = pending_comments[idx].clone();
+                        self.tokens.push(Token::new(TokenKind::Comment(body), span));
+                        idx += 1;
+                    }
                     self.indent_stack.pop();
                     self.tokens.push(Token::new(
                         TokenKind::Dedent,
@@ -378,6 +408,17 @@ impl<'a> Lexer<'a> {
                         )
                         .with_hint("align this line with an enclosing block's indentation"),
                     );
+                }
+                for (c_indent, body, span) in pending_comments.into_iter().skip(idx) {
+                    if c_indent >= indent {
+                        self.tokens.push(Token::new(TokenKind::Comment(body), span));
+                    }
+                }
+            } else {
+                for (c_indent, body, span) in pending_comments {
+                    if c_indent >= indent {
+                        self.tokens.push(Token::new(TokenKind::Comment(body), span));
+                    }
                 }
             }
             return;
@@ -823,6 +864,18 @@ impl<'a> Lexer<'a> {
 
     fn lex_ident_or_keyword(&mut self) {
         let start = self.pos;
+        let is_stmt_start = self.tokens.last().is_none_or(|t| {
+            matches!(
+                t.kind,
+                TokenKind::Newline
+                    | TokenKind::Indent
+                    | TokenKind::Dedent
+                    | TokenKind::DocComment(_)
+                    | TokenKind::Comment(_)
+                    | TokenKind::Attribute(_)
+                    | TokenKind::RawRust(_)
+            )
+        });
         while self.pos < self.bytes.len() {
             let ch = self.src[self.pos..].chars().next().unwrap_or('\0');
             if ch.is_alphanumeric() || ch == '_' {
@@ -832,6 +885,13 @@ impl<'a> Lexer<'a> {
             }
         }
         let word = &self.src[start..self.pos];
+        if word == "rust"
+            && self.bracket_depth == 0
+            && is_stmt_start
+            && self.try_lex_raw_rust(start)
+        {
+            return;
+        }
         let kind = match word {
             "public" => TokenKind::Public,
             "function" => TokenKind::Function,
@@ -868,6 +928,8 @@ impl<'a> Lexer<'a> {
             "unsafe" => TokenKind::Unsafe,
             "const" => TokenKind::Const,
             "extern" => TokenKind::Extern,
+            "static" => TokenKind::Static,
+            "where" => TokenKind::Where,
             "and" => TokenKind::And,
             "or" => TokenKind::Or,
             "not" => TokenKind::Not,
@@ -878,6 +940,81 @@ impl<'a> Lexer<'a> {
         };
         self.tokens
             .push(Token::new(kind, Span::new(start, self.pos)));
+    }
+
+    fn try_lex_raw_rust(&mut self, start: usize) -> bool {
+        let mut cursor = self.pos;
+        if self.bytes.get(cursor) != Some(&b':') {
+            return false;
+        }
+        cursor += 1;
+        while matches!(self.bytes.get(cursor), Some(b' ')) {
+            cursor += 1;
+        }
+        match self.bytes.get(cursor) {
+            Some(b'\r') => {
+                cursor += 1;
+                if self.bytes.get(cursor) == Some(&b'\n') {
+                    cursor += 1;
+                }
+            }
+            Some(b'\n') => cursor += 1,
+            _ => return false,
+        }
+
+        let base_indent = *self.indent_stack.last().unwrap_or(&0);
+        let mut body_indent: Option<usize> = None;
+        let mut lines = Vec::new();
+        let mut scan = cursor;
+
+        while scan < self.bytes.len() {
+            let line_start = scan;
+            let mut line_end = scan;
+            while line_end < self.bytes.len() && !matches!(self.bytes[line_end], b'\n' | b'\r') {
+                line_end += 1;
+            }
+            let raw_line = &self.src[line_start..line_end];
+            let spaces = raw_line.bytes().take_while(|b| *b == b' ').count();
+            let is_blank = raw_line.trim().is_empty();
+            if !is_blank && spaces <= base_indent {
+                break;
+            }
+            if !is_blank && body_indent.is_none() {
+                body_indent = Some(spaces);
+            }
+            if is_blank {
+                lines.push(String::new());
+            } else {
+                let strip = body_indent.unwrap_or(base_indent + 4).min(spaces);
+                lines.push(raw_line[strip..].to_string());
+            }
+            scan = line_end;
+            if self.bytes.get(scan) == Some(&b'\r') {
+                scan += 1;
+            }
+            if self.bytes.get(scan) == Some(&b'\n') {
+                scan += 1;
+            }
+        }
+
+        while lines.last().is_some_and(|l| l.is_empty()) {
+            lines.pop();
+        }
+        self.pos = scan;
+        self.at_line_start = true;
+        if body_indent.is_none() {
+            self.diagnostics.push(Diagnostic::error(
+                "E0101",
+                "expected indented Rust block after 'rust:'",
+                Span::new(start, self.pos),
+            ));
+            return true;
+        }
+        self.tokens.push(Token::new(
+            TokenKind::RawRust(lines.join("\n")),
+            Span::new(start, self.pos),
+        ));
+        true
     }
 
     fn lex_punctuation(&mut self) {
@@ -901,6 +1038,9 @@ impl<'a> Lexer<'a> {
             (b'=', _, _) => (TokenKind::Eq, 1),
             (b'!', Some(b'='), _) => (TokenKind::NotEq, 2),
             (b'!', _, _) => {
+                if self.try_lex_macro_args(start) {
+                    return;
+                }
                 self.diagnostics.push(
                     Diagnostic::error(
                         "E0005",
@@ -912,6 +1052,7 @@ impl<'a> Lexer<'a> {
                 self.pos += 1;
                 return;
             }
+            (b'|', _, _) => (TokenKind::Pipe, 1),
             (b'<', Some(b'='), _) => (TokenKind::LtEq, 2),
             (b'<', _, _) => (TokenKind::Lt, 1),
             (b'>', Some(b'='), _) => (TokenKind::GtEq, 2),
@@ -958,6 +1099,141 @@ impl<'a> Lexer<'a> {
         self.pos += len;
         self.tokens
             .push(Token::new(kind, Span::new(start, self.pos)));
+    }
+    fn try_lex_macro_args(&mut self, start: usize) -> bool {
+        let preceded_by_ident = self
+            .tokens
+            .last()
+            .is_some_and(|t| matches!(t.kind, TokenKind::Ident(_)) && t.span.end == start);
+        if !preceded_by_ident {
+            return false;
+        }
+        let mut cursor = start + 1;
+        while matches!(self.bytes.get(cursor), Some(b' ')) {
+            cursor += 1;
+        }
+        let Some(&open_byte) = self.bytes.get(cursor) else {
+            return false;
+        };
+        let (open_delim, close_byte) = match open_byte {
+            b'(' => ('(', b')'),
+            b'[' => ('[', b']'),
+            b'{' => ('{', b'}'),
+            _ => return false,
+        };
+        cursor += 1;
+        let body_start = cursor;
+        let mut stack = vec![close_byte];
+        let mut in_str = false;
+        let mut in_char = false;
+
+        while cursor < self.bytes.len() && !stack.is_empty() {
+            if stack.len() > 64 {
+                self.diagnostics.push(Diagnostic::error(
+                    "E0002",
+                    "macro invocation nesting depth exceeded",
+                    Span::new(start, cursor),
+                ));
+                self.pos = cursor;
+                return true;
+            }
+            let b = self.bytes[cursor];
+            if in_str {
+                if b == b'\\' && cursor + 1 < self.bytes.len() {
+                    let ch = self.src[cursor + 1..].chars().next().unwrap_or('\0');
+                    cursor += 1 + ch.len_utf8();
+                    continue;
+                }
+                if b == b'"' {
+                    in_str = false;
+                }
+                cursor += 1;
+                continue;
+            }
+            if in_char {
+                if b == b'\\' && cursor + 1 < self.bytes.len() {
+                    let ch = self.src[cursor + 1..].chars().next().unwrap_or('\0');
+                    cursor += 1 + ch.len_utf8();
+                    continue;
+                }
+                if b == b'\'' {
+                    in_char = false;
+                }
+                cursor += 1;
+                continue;
+            }
+            match b {
+                b'"' => {
+                    in_str = true;
+                    cursor += 1;
+                }
+                b'\'' => {
+                    // Only treat `'...'` as a char literal; leave lifetimes `'a` untouched.
+                    if self.bytes.get(cursor + 1) == Some(&b'\\')
+                        || self.bytes.get(cursor + 2) == Some(&b'\'')
+                    {
+                        in_char = true;
+                    }
+                    cursor += 1;
+                }
+                b'/' if self.bytes.get(cursor + 1) == Some(&b'/') => {
+                    while cursor < self.bytes.len() && !matches!(self.bytes[cursor], b'\n' | b'\r')
+                    {
+                        cursor += 1;
+                    }
+                }
+                b'(' => {
+                    stack.push(b')');
+                    cursor += 1;
+                }
+                b'[' => {
+                    stack.push(b']');
+                    cursor += 1;
+                }
+                b'{' => {
+                    stack.push(b'}');
+                    cursor += 1;
+                }
+                b')' | b']' | b'}' => {
+                    if stack.last() == Some(&b) {
+                        stack.pop();
+                    } else {
+                        self.diagnostics.push(Diagnostic::error(
+                            "E0004",
+                            "mismatched delimiter in macro invocation",
+                            Span::new(start, cursor + 1),
+                        ));
+                        self.pos = cursor + 1;
+                        return true;
+                    }
+                    cursor += 1;
+                }
+                _ => {
+                    let ch = self.src[cursor..].chars().next().unwrap_or('\0');
+                    cursor += ch.len_utf8();
+                }
+            }
+        }
+
+        if !stack.is_empty() {
+            self.diagnostics.push(Diagnostic::error(
+                "E0004",
+                "unterminated macro invocation",
+                Span::new(start, cursor),
+            ));
+            self.pos = cursor;
+            return true;
+        }
+        let body = self.src[body_start..cursor - 1].to_string();
+        self.pos = cursor;
+        self.tokens.push(Token::new(
+            TokenKind::MacroArgs {
+                delim: open_delim,
+                body,
+            },
+            Span::new(start, self.pos),
+        ));
+        true
     }
 }
 

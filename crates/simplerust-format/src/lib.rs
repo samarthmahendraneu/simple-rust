@@ -28,9 +28,35 @@ pub fn format_source(source: &str) -> Result<String, String> {
     let mut out_lines: Vec<String> = Vec::new();
     let mut consecutive_blanks = 0usize;
     let mut paren_depth: usize = 0;
+    let mut raw_rust_base: Option<(usize, usize, Option<usize>)> = None;
 
     for raw_line in normalized.split('\n') {
         let trimmed_end = raw_line.trim_end();
+        if let Some((base_spaces, base_level, mut first_body)) = raw_rust_base {
+            if trimmed_end.is_empty() {
+                if !out_lines.is_empty() && consecutive_blanks == 0 {
+                    out_lines.push(String::new());
+                    consecutive_blanks += 1;
+                }
+                continue;
+            }
+            let leading_spaces = trimmed_end.bytes().take_while(|b| *b == b' ').count();
+            if leading_spaces > base_spaces {
+                consecutive_blanks = 0;
+                let strip = match first_body {
+                    Some(fb) => fb.min(leading_spaces),
+                    None => {
+                        first_body = Some(leading_spaces);
+                        raw_rust_base = Some((base_spaces, base_level, first_body));
+                        leading_spaces
+                    }
+                };
+                let rel = &trimmed_end[strip..];
+                out_lines.push(format!("{}{rel}", "    ".repeat(base_level + 1)));
+                continue;
+            }
+            raw_rust_base = None;
+        }
         if trimmed_end.is_empty() {
             if !out_lines.is_empty() && consecutive_blanks == 0 {
                 out_lines.push(String::new());
@@ -63,6 +89,9 @@ pub fn format_source(source: &str) -> Result<String, String> {
                 indent_stack.len().saturating_sub(1)
             };
             out_lines.push(format!("{}{body}", "    ".repeat(level)));
+            if body == "rust:" {
+                raw_rust_base = Some((leading_spaces, level, None));
+            }
         } else {
             let next_depth = update_bracket_depth(paren_depth, body);
             let level = if next_depth < paren_depth && body.starts_with([')', ']', '}']) {

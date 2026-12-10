@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 
 use simplerust_ast::*;
-use simplerust_diagnostics::Span;
+use simplerust_diagnostics::{SourceFile, Span};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SourceMap {
@@ -21,6 +21,25 @@ impl SourceMap {
 
     pub fn line_count(&self) -> usize {
         self.line_spans.len()
+    }
+
+    /// Serializes line-level mappings as JSON for production stack-trace / log symbolication.
+    pub fn to_json(&self, rs_file: &str, sr_file: &SourceFile) -> String {
+        let mut entries = Vec::with_capacity(self.line_spans.len());
+        for (idx, span) in self.line_spans.iter().enumerate() {
+            let rs_line = idx + 1;
+            let lc = sr_file.line_col(span.start);
+            entries.push(format!(
+                r#"{{"rs_line":{rs_line},"sr_line":{},"sr_col":{}}}"#,
+                lc.line, lc.col
+            ));
+        }
+        format!(
+            r#"{{"version":1,"rs_file":{},"sr_file":{},"mappings":[{}]}}"#,
+            format_rust_string_literal(rs_file),
+            format_rust_string_literal(&sr_file.name),
+            entries.join(",")
+        )
     }
 }
 
@@ -47,6 +66,7 @@ struct Generator {
     indent: usize,
     path_roots: HashSet<String>,
     locals: RefCell<Vec<HashSet<String>>>,
+    type_params: RefCell<Vec<HashSet<String>>>,
 }
 
 impl Generator {
@@ -90,7 +110,12 @@ impl Generator {
                 ItemKind::Trait(t) => {
                     path_roots.insert(t.name.clone());
                 }
-                ItemKind::Function(_) | ItemKind::Impl(_) => {}
+                ItemKind::Const(_)
+                | ItemKind::Static(_)
+                | ItemKind::ExternBlock(_)
+                | ItemKind::RawRust(_)
+                | ItemKind::Function(_)
+                | ItemKind::Impl(_) => {}
             }
         }
 
@@ -100,6 +125,7 @@ impl Generator {
             indent: 0,
             path_roots,
             locals: RefCell::new(Vec::new()),
+            type_params: RefCell::new(Vec::new()),
         }
     }
 
@@ -109,6 +135,20 @@ impl Generator {
 
     fn pop_scope(&self) {
         self.locals.borrow_mut().pop();
+    }
+
+    fn push_generics(&self, generics: &[GenericParam]) {
+        let mut set = HashSet::new();
+        for g in generics {
+            if let GenericParamKind::Type { name, .. } = &g.kind {
+                set.insert(name.clone());
+            }
+        }
+        self.type_params.borrow_mut().push(set);
+    }
+
+    fn pop_generics(&self) {
+        self.type_params.borrow_mut().pop();
     }
 
     fn bind_local(&self, name: &str) {
@@ -125,9 +165,22 @@ impl Generator {
                     self.bind_pattern(p);
                 }
             }
+            PatternKind::Or(alts) => {
+                if let Some(first) = alts.first() {
+                    self.bind_pattern(first);
+                }
+            }
             PatternKind::Variant { args, .. } => {
                 for p in args {
                     self.bind_pattern(p);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                for (name, sub) in fields {
+                    match sub {
+                        Some(p) => self.bind_pattern(p),
+                        None => self.bind_local(name),
+                    }
                 }
             }
             PatternKind::Wildcard | PatternKind::Literal(_) => {}
@@ -141,8 +194,15 @@ impl Generator {
             .any(|scope| scope.contains(name))
     }
 
+    fn is_type_param(&self, name: &str) -> bool {
+        self.type_params
+            .borrow()
+            .iter()
+            .any(|scope| scope.contains(name))
+    }
+
     fn is_path_root(&self, name: &str) -> bool {
-        self.path_roots.contains(name) && !self.is_shadowed(name)
+        (self.path_roots.contains(name) || self.is_type_param(name)) && !self.is_shadowed(name)
     }
 
     fn is_static_path_expr(&self, expr: &Expr) -> bool {
@@ -198,8 +258,29 @@ impl Generator {
         }
     }
 
+    fn emit_comments(&mut self, comments: &[String], span: Span) {
+        for c in comments {
+            if c.is_empty() {
+                self.push_line("//", span);
+            } else {
+                self.push_line(&format!("// {c}"), span);
+            }
+        }
+    }
+
+    fn emit_raw_rust(&mut self, raw: &str, span: Span) {
+        for line in raw.lines() {
+            if line.is_empty() {
+                self.push_line("", span);
+            } else {
+                self.push_line(line, span);
+            }
+        }
+    }
+
     fn emit_item(&mut self, item: &Item) {
         self.emit_doc_comments(&item.doc_comments, item.span);
+        self.emit_comments(&item.comments, item.span);
         for attr in &item.attributes {
             self.push_line(&format!("#[{}]", attr.raw), attr.span);
         }
@@ -236,12 +317,72 @@ impl Generator {
                 let vis = if m.is_public { "pub " } else { "" };
                 self.push_line(&format!("{vis}mod {};", m.name), item.span);
             }
+            ItemKind::Const(c) => {
+                let vis = if c.is_public { "pub " } else { "" };
+                self.push_line(
+                    &format!(
+                        "{vis}const {}: {} = {};",
+                        c.name,
+                        self.format_type(&c.ty),
+                        self.format_expr(&c.value)
+                    ),
+                    item.span,
+                );
+            }
+            ItemKind::Static(s) => {
+                let vis = if s.is_public { "pub " } else { "" };
+                let mut_kw = if s.is_mutable { "mut " } else { "" };
+                self.push_line(
+                    &format!(
+                        "{vis}static {mut_kw}{}: {} = {};",
+                        s.name,
+                        self.format_type(&s.ty),
+                        self.format_expr(&s.value)
+                    ),
+                    item.span,
+                );
+            }
+            ItemKind::ExternBlock(eb) => {
+                self.push_line(
+                    &format!("extern {} {{", format_rust_string_literal(&eb.abi)),
+                    eb.span,
+                );
+                self.indent += 1;
+                for f in &eb.functions {
+                    self.emit_doc_comments(&f.doc_comments, f.span);
+                    self.push_scope();
+                    let params = self.format_params(&f.params);
+                    let ret = match &f.return_type {
+                        Some(ty) => format!(" -> {}", self.format_type(ty)),
+                        None => String::new(),
+                    };
+                    self.push_line(&format!("fn {}({params}){ret};", f.name), f.span);
+                    self.pop_scope();
+                }
+                self.indent -= 1;
+                self.push_line("}", eb.span);
+            }
+            ItemKind::RawRust(raw) => self.emit_raw_rust(raw, item.span),
             ItemKind::Function(func) => self.emit_function(func),
             ItemKind::Struct(st) => self.emit_struct(st),
             ItemKind::Enum(en) => self.emit_enum(en),
             ItemKind::Trait(tr) => self.emit_trait(tr),
             ItemKind::Impl(im) => self.emit_impl(im),
         }
+    }
+
+    fn format_where_clause(&self, preds: &[WherePredicate]) -> String {
+        if preds.is_empty() {
+            return String::new();
+        }
+        let parts: Vec<String> = preds
+            .iter()
+            .map(|p| {
+                let b: Vec<String> = p.bounds.iter().map(|t| self.format_type(t)).collect();
+                format!("{}: {}", self.format_type(&p.ty), b.join(" + "))
+            })
+            .collect();
+        format!(" where {}", parts.join(", "))
     }
 
     fn emit_generics(&self, generics: &[GenericParam]) -> String {
@@ -270,6 +411,7 @@ impl Generator {
 
     fn emit_function(&mut self, func: &FunctionDecl) {
         self.push_scope();
+        self.push_generics(&func.generics);
         let vis = if func.is_public { "pub " } else { "" };
         let async_kw = if func.is_async { "async " } else { "" };
         let abi_kw = match &func.abi {
@@ -277,46 +419,17 @@ impl Generator {
             None => String::new(),
         };
         let gen = self.emit_generics(&func.generics);
-        let params: Vec<String> = func
-            .params
-            .iter()
-            .map(|p| match p {
-                Param::SelfParam {
-                    is_borrow,
-                    is_mutable,
-                    ..
-                } => {
-                    self.bind_local("self");
-                    match (*is_borrow, *is_mutable) {
-                        (true, true) => "&mut self".to_string(),
-                        (true, false) => "&self".to_string(),
-                        (false, true) => "mut self".to_string(),
-                        (false, false) => "self".to_string(),
-                    }
-                }
-                Param::Typed {
-                    is_mutable,
-                    name,
-                    ty,
-                    ..
-                } => {
-                    self.bind_local(name);
-                    let m = if *is_mutable { "mut " } else { "" };
-                    format!("{m}{name}: {}", self.format_type(ty))
-                }
-            })
-            .collect();
-
+        let params = self.format_params(&func.params);
         let ret = match &func.return_type {
             Some(ty) => format!(" -> {}", self.format_type(ty)),
             None => String::new(),
         };
+        let where_str = self.format_where_clause(&func.where_clause);
 
         self.push_line(
             &format!(
-                "{vis}{async_kw}{abi_kw}fn {}{gen}({}){ret} {{",
+                "{vis}{async_kw}{abi_kw}fn {}{gen}({params}){ret}{where_str} {{",
                 func.name,
-                params.join(", ")
             ),
             func.span,
         );
@@ -326,13 +439,39 @@ impl Generator {
         }
         self.indent -= 1;
         self.push_line("}", func.span);
+        self.pop_generics();
         self.pop_scope();
     }
 
     fn emit_struct(&mut self, st: &StructDecl) {
+        self.push_generics(&st.generics);
         let vis = if st.is_public { "pub " } else { "" };
         let gen = self.emit_generics(&st.generics);
-        self.push_line(&format!("{vis}struct {}{gen} {{", st.name), st.span);
+        let where_str = self.format_where_clause(&st.where_clause);
+        if st.is_tuple {
+            let fields: Vec<String> = st
+                .tuple_fields
+                .iter()
+                .map(|f| {
+                    let fvis = if f.is_public { "pub " } else { "" };
+                    format!("{fvis}{}", self.format_type(&f.ty))
+                })
+                .collect();
+            self.push_line(
+                &format!(
+                    "{vis}struct {}{gen}({}){where_str};",
+                    st.name,
+                    fields.join(", ")
+                ),
+                st.span,
+            );
+            self.pop_generics();
+            return;
+        }
+        self.push_line(
+            &format!("{vis}struct {}{gen}{where_str} {{", st.name),
+            st.span,
+        );
         self.indent += 1;
         for field in &st.fields {
             self.emit_doc_comments(&field.doc_comments, field.span);
@@ -344,12 +483,18 @@ impl Generator {
         }
         self.indent -= 1;
         self.push_line("}", st.span);
+        self.pop_generics();
     }
 
     fn emit_enum(&mut self, en: &EnumDecl) {
+        self.push_generics(&en.generics);
         let vis = if en.is_public { "pub " } else { "" };
         let gen = self.emit_generics(&en.generics);
-        self.push_line(&format!("{vis}enum {}{gen} {{", en.name), en.span);
+        let where_str = self.format_where_clause(&en.where_clause);
+        self.push_line(
+            &format!("{vis}enum {}{gen}{where_str} {{", en.name),
+            en.span,
+        );
         self.indent += 1;
         for var in &en.variants {
             self.emit_doc_comments(&var.doc_comments, var.span);
@@ -378,12 +523,18 @@ impl Generator {
         }
         self.indent -= 1;
         self.push_line("}", en.span);
+        self.pop_generics();
     }
 
     fn emit_trait(&mut self, tr: &TraitDecl) {
+        self.push_generics(&tr.generics);
         let vis = if tr.is_public { "pub " } else { "" };
         let gen = self.emit_generics(&tr.generics);
-        self.push_line(&format!("{vis}trait {}{gen} {{", tr.name), tr.span);
+        let where_str = self.format_where_clause(&tr.where_clause);
+        self.push_line(
+            &format!("{vis}trait {}{gen}{where_str} {{", tr.name),
+            tr.span,
+        );
         self.indent += 1;
         for assoc in &tr.assoc_types {
             let bounds = if assoc.bounds.is_empty() {
@@ -400,16 +551,18 @@ impl Generator {
             }
             self.emit_doc_comments(&method.doc_comments, method.span);
             self.push_scope();
+            self.push_generics(&method.generics);
             let mgen = self.emit_generics(&method.generics);
             let params = self.format_params(&method.params);
             let ret = match &method.return_type {
                 Some(ty) => format!(" -> {}", self.format_type(ty)),
                 None => String::new(),
             };
+            let mwhere = self.format_where_clause(&method.where_clause);
             match &method.body {
                 Some(body) => {
                     self.push_line(
-                        &format!("fn {}{mgen}({params}){ret} {{", method.name),
+                        &format!("fn {}{mgen}({params}){ret}{mwhere} {{", method.name),
                         method.span,
                     );
                     self.indent += 1;
@@ -421,15 +574,17 @@ impl Generator {
                 }
                 None => {
                     self.push_line(
-                        &format!("fn {}{mgen}({params}){ret};", method.name),
+                        &format!("fn {}{mgen}({params}){ret}{mwhere};", method.name),
                         method.span,
                     );
                 }
             }
+            self.pop_generics();
             self.pop_scope();
         }
         self.indent -= 1;
         self.push_line("}", tr.span);
+        self.pop_generics();
     }
 
     fn format_params(&mut self, params: &[Param]) -> String {
@@ -437,14 +592,19 @@ impl Generator {
             .iter()
             .map(|p| match p {
                 Param::SelfParam {
+                    lifetime,
                     is_borrow,
                     is_mutable,
                     ..
                 } => {
                     self.bind_local("self");
+                    let lt = match lifetime {
+                        Some(l) => format!("'{l} "),
+                        None => String::new(),
+                    };
                     match (*is_borrow, *is_mutable) {
-                        (true, true) => "&mut self".to_string(),
-                        (true, false) => "&self".to_string(),
+                        (true, true) => format!("&{lt}mut self"),
+                        (true, false) => format!("&{lt}self"),
                         (false, true) => "mut self".to_string(),
                         (false, false) => "self".to_string(),
                     }
@@ -465,11 +625,16 @@ impl Generator {
     }
 
     fn emit_impl(&mut self, im: &ImplDecl) {
+        self.push_generics(&im.generics);
         let gen = self.emit_generics(&im.generics);
         let target = self.format_type(&im.target);
+        let where_str = self.format_where_clause(&im.where_clause);
         let header = match &im.trait_ty {
-            Some(tr) => format!("impl{gen} {} for {target} {{", self.format_type(tr)),
-            None => format!("impl{gen} {target} {{"),
+            Some(tr) => format!(
+                "impl{gen} {} for {target}{where_str} {{",
+                self.format_type(tr)
+            ),
+            None => format!("impl{gen} {target}{where_str} {{"),
         };
         self.push_line(&header, im.span);
         self.indent += 1;
@@ -487,6 +652,7 @@ impl Generator {
         }
         self.indent -= 1;
         self.push_line("}", im.span);
+        self.pop_generics();
     }
 
     fn emit_stmt(&mut self, stmt: &Stmt) {
@@ -634,6 +800,87 @@ impl Generator {
                 self.indent -= 1;
                 self.push_line("}", stmt.span);
             }
+            StmtKind::LetElse {
+                pattern,
+                ty,
+                value,
+                else_body,
+            } => {
+                let pat_str = self.format_pattern(pattern);
+                let ty_str = match ty {
+                    Some(t) => format!(": {}", self.format_type(t)),
+                    None => String::new(),
+                };
+                let val_str = self.format_expr(value);
+                self.push_line(
+                    &format!("let {pat_str}{ty_str} = {val_str} else {{"),
+                    stmt.span,
+                );
+                self.indent += 1;
+                self.push_scope();
+                for s in else_body {
+                    self.emit_stmt(s);
+                }
+                self.pop_scope();
+                self.indent -= 1;
+                self.push_line("};", stmt.span);
+                self.bind_pattern(pattern);
+            }
+            StmtKind::IfLet {
+                pattern,
+                expr,
+                body,
+                else_branch,
+            } => {
+                let pat_str = self.format_pattern(pattern);
+                let expr_str = self.format_expr(expr);
+                self.push_line(&format!("if let {pat_str} = {expr_str} {{"), stmt.span);
+                self.indent += 1;
+                self.push_scope();
+                self.bind_pattern(pattern);
+                for s in body {
+                    self.emit_stmt(s);
+                }
+                self.pop_scope();
+                self.indent -= 1;
+                if let Some(else_body) = else_branch {
+                    self.push_line("} else {", stmt.span);
+                    self.indent += 1;
+                    self.push_scope();
+                    for s in else_body {
+                        self.emit_stmt(s);
+                    }
+                    self.pop_scope();
+                    self.indent -= 1;
+                }
+                self.push_line("}", stmt.span);
+            }
+            StmtKind::WhileLet {
+                pattern,
+                expr,
+                body,
+            } => {
+                let pat_str = self.format_pattern(pattern);
+                let expr_str = self.format_expr(expr);
+                self.push_line(&format!("while let {pat_str} = {expr_str} {{"), stmt.span);
+                self.indent += 1;
+                self.push_scope();
+                self.bind_pattern(pattern);
+                for s in body {
+                    self.emit_stmt(s);
+                }
+                self.pop_scope();
+                self.indent -= 1;
+                self.push_line("}", stmt.span);
+            }
+            StmtKind::RawRust(raw) => self.emit_raw_rust(raw, stmt.span),
+            StmtKind::Comment(text) => {
+                if text.is_empty() {
+                    self.push_line("//", stmt.span);
+                } else {
+                    self.push_line(&format!("// {text}"), stmt.span);
+                }
+            }
             StmtKind::Break => self.push_line("break;", stmt.span),
             StmtKind::Continue => self.push_line("continue;", stmt.span),
             StmtKind::Pass => self.push_line("// pass", stmt.span),
@@ -661,6 +908,10 @@ impl Generator {
                     format!("({})", parts.join(", "))
                 }
             }
+            PatternKind::Or(alts) => {
+                let parts: Vec<String> = alts.iter().map(|p| self.format_pattern(p)).collect();
+                parts.join(" | ")
+            }
             PatternKind::Literal(expr) => self.format_expr(expr),
             PatternKind::Variant { path, args } => {
                 let p = path.join("::");
@@ -670,6 +921,24 @@ impl Generator {
                     let a: Vec<String> = args.iter().map(|arg| self.format_pattern(arg)).collect();
                     format!("{p}({})", a.join(", "))
                 }
+            }
+            PatternKind::Struct {
+                path,
+                fields,
+                has_rest,
+            } => {
+                let p = path.join("::");
+                let mut parts: Vec<String> = fields
+                    .iter()
+                    .map(|(k, sub)| match sub {
+                        Some(pat) => format!("{k}: {}", self.format_pattern(pat)),
+                        None => k.clone(),
+                    })
+                    .collect();
+                if *has_rest {
+                    parts.push("..".to_string());
+                }
+                format!("{p} {{ {} }}", parts.join(", "))
             }
         }
     }
@@ -794,6 +1063,15 @@ impl Generator {
                     }
                 }
             }
+            ExprKind::MacroCall { path, delim, body } => {
+                let p = path.join("::");
+                let (open, close) = match delim {
+                    '[' => ('[', ']'),
+                    '{' => ('{', '}'),
+                    _ => ('(', ')'),
+                };
+                format!("{p}!{open}{body}{close}")
+            }
             ExprKind::FieldAccess { base, field } => {
                 let base_str = self.format_expr(base);
                 if self.is_static_path_expr(base) {
@@ -895,6 +1173,7 @@ impl Generator {
     fn format_type(&self, ty: &Type) -> String {
         match &ty.kind {
             TypeKind::Unit => "()".to_string(),
+            TypeKind::Lifetime(lt) => format!("'{lt}"),
             TypeKind::ConstExpr(expr) => self.format_expr(expr),
             TypeKind::Slice(inner) => format!("[{}]", self.format_type(inner)),
             TypeKind::Array { elem, len } => {

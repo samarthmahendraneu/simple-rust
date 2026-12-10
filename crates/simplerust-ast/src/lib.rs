@@ -14,6 +14,7 @@ pub struct Attribute {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
     pub doc_comments: Vec<String>,
+    pub comments: Vec<String>,
     pub attributes: Vec<Attribute>,
     pub kind: ItemKind,
     pub span: Span,
@@ -23,6 +24,10 @@ pub struct Item {
 pub enum ItemKind {
     Import(ImportDecl),
     Module(ModuleDecl),
+    Const(ConstDecl),
+    Static(StaticDecl),
+    ExternBlock(ExternBlockDecl),
+    RawRust(String),
     Function(FunctionDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
@@ -34,6 +39,41 @@ pub enum ItemKind {
 pub struct ModuleDecl {
     pub is_public: bool,
     pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstDecl {
+    pub is_public: bool,
+    pub name: String,
+    pub ty: Type,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StaticDecl {
+    pub is_public: bool,
+    pub is_mutable: bool,
+    pub name: String,
+    pub ty: Type,
+    pub value: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternFnSig {
+    pub doc_comments: Vec<String>,
+    pub name: String,
+    pub params: Vec<Param>,
+    pub return_type: Option<Type>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternBlockDecl {
+    pub abi: String,
+    pub functions: Vec<ExternFnSig>,
     pub span: Span,
 }
 
@@ -65,6 +105,13 @@ pub enum GenericParamKind {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct WherePredicate {
+    pub ty: Type,
+    pub bounds: Vec<Type>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct FunctionDecl {
     pub is_public: bool,
     pub is_async: bool,
@@ -73,6 +120,7 @@ pub struct FunctionDecl {
     pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub return_type: Option<Type>,
+    pub where_clause: Vec<WherePredicate>,
     pub body: Vec<Stmt>,
     pub span: Span,
 }
@@ -80,6 +128,7 @@ pub struct FunctionDecl {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Param {
     SelfParam {
+        lifetime: Option<String>,
         is_borrow: bool,
         is_mutable: bool,
         span: Span,
@@ -97,7 +146,10 @@ pub struct StructDecl {
     pub is_public: bool,
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_clause: Vec<WherePredicate>,
+    pub is_tuple: bool,
     pub fields: Vec<StructField>,
+    pub tuple_fields: Vec<TupleField>,
     pub span: Span,
 }
 
@@ -111,10 +163,19 @@ pub struct StructField {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct TupleField {
+    pub doc_comments: Vec<String>,
+    pub is_public: bool,
+    pub ty: Type,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct EnumDecl {
     pub is_public: bool,
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_clause: Vec<WherePredicate>,
     pub variants: Vec<EnumVariant>,
     pub span: Span,
 }
@@ -139,6 +200,7 @@ pub struct TraitDecl {
     pub is_public: bool,
     pub name: String,
     pub generics: Vec<GenericParam>,
+    pub where_clause: Vec<WherePredicate>,
     pub assoc_types: Vec<AssocTypeDecl>,
     pub methods: Vec<TraitMethod>,
     pub span: Span,
@@ -158,6 +220,7 @@ pub struct TraitMethod {
     pub generics: Vec<GenericParam>,
     pub params: Vec<Param>,
     pub return_type: Option<Type>,
+    pub where_clause: Vec<WherePredicate>,
     pub body: Option<Vec<Stmt>>,
     pub span: Span,
 }
@@ -167,6 +230,7 @@ pub struct ImplDecl {
     pub generics: Vec<GenericParam>,
     pub target: Type,
     pub trait_ty: Option<Type>,
+    pub where_clause: Vec<WherePredicate>,
     pub assoc_types: Vec<(String, Type, Span)>,
     pub methods: Vec<Item>,
     pub span: Span,
@@ -185,6 +249,7 @@ pub enum TypeKind {
         args: Vec<Type>,
         assoc_args: Vec<(String, Type)>,
     },
+    Lifetime(String),
     FnTrait {
         name: String,
         params: Vec<Type>,
@@ -219,11 +284,17 @@ pub enum PatternKind {
         name: String,
     },
     Tuple(Vec<Pattern>),
+    Or(Vec<Pattern>),
     Wildcard,
     Literal(Expr),
     Variant {
         path: Vec<String>,
         args: Vec<Pattern>,
+    },
+    Struct {
+        path: Vec<String>,
+        fields: Vec<(String, Option<Pattern>)>,
+        has_rest: bool,
     },
 }
 
@@ -241,6 +312,12 @@ pub enum StmtKind {
         ty: Option<Type>,
         value: Expr,
     },
+    LetElse {
+        pattern: Pattern,
+        ty: Option<Type>,
+        value: Expr,
+        else_body: Vec<Stmt>,
+    },
     Assign {
         target: Expr,
         op: AssignOp,
@@ -251,8 +328,19 @@ pub enum StmtKind {
         branches: Vec<(Expr, Vec<Stmt>)>,
         else_branch: Option<Vec<Stmt>>,
     },
+    IfLet {
+        pattern: Pattern,
+        expr: Expr,
+        body: Vec<Stmt>,
+        else_branch: Option<Vec<Stmt>>,
+    },
     While {
         cond: Expr,
+        body: Vec<Stmt>,
+    },
+    WhileLet {
+        pattern: Pattern,
+        expr: Expr,
         body: Vec<Stmt>,
     },
     Loop {
@@ -270,6 +358,8 @@ pub enum StmtKind {
     Unsafe {
         body: Vec<Stmt>,
     },
+    RawRust(String),
+    Comment(String),
     Break,
     Continue,
     Pass,
@@ -332,6 +422,11 @@ pub enum ExprKind {
         callee: Box<Expr>,
         type_args: Vec<Type>,
         args: Vec<Expr>,
+    },
+    MacroCall {
+        path: Vec<String>,
+        delim: char,
+        body: String,
     },
     FieldAccess {
         base: Box<Expr>,
