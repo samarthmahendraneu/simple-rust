@@ -1,11 +1,13 @@
 use std::env;
-use std::io::{self, Write};
+use std::fs;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use simplerust_cli::{
-    benchmark_pair, build_cargo_project, build_file, check_file, convert_file, eject_project,
-    format_file, lsp, migrate_dir, new_project, review_files, run_file, test_file, transpile_file,
+    benchmark_pair, build_cargo_project_with_opts, build_file, check_file, convert_file,
+    eject_project_with_opts, format_file, lsp, migrate_dir, new_project, review_files, review_git,
+    roundtrip_check_file, run_file, symbolize_text, test_file, transpile_file_with_sourcemap,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -19,17 +21,21 @@ USAGE:
     simplerust <COMMAND> [OPTIONS]
 
 COMMANDS:
-    transpile <file.sr> [-o <out.rs>]            Lower SimpleRust to Rust source
+    transpile <file.sr> [-o <out.rs>] [--emit-sourcemap <map.json>]
+                                                 Lower SimpleRust to Rust source
     check <file.sr>                              Type-check and borrow-check via rustc
     build <file.sr> [-o <out>] [--release]       Build native executable
     run <file.sr> [--release] [-- <args>...]     Build and run executable
     test <file.sr>                               Compile and run @test functions
-    cargo-build [dir] [--release]                Generate Cargo project and build offline
+    cargo-build [dir] [--release] [--online]     Generate Cargo workspace/package and build
     new <project_name>                           Scaffold a new SimpleRust project
     convert <file.rs> [-o <out.sr>]              Convert Rust subset to SimpleRust
     migrate <src_dir> -o <dst_dir>               Recursively convert .rs files to .sr
-    review <file.rs> [<new.rs>]                  Render .rs file or diff in readable SimpleRust
-    eject <src_dir> -o <dst_dir> [--no-fmt]      Export standalone Rust/Cargo crate (zero lock-in)
+    review <file.rs> [<new.rs>] | --git [<rev>]  Render .rs file/diff/commit in SimpleRust
+    eject <src_dir> -o <dst_dir> [--no-fmt] [--no-sourcemap]
+                                                 Export standalone Rust/Cargo project
+    symbolize <sourcemap.json> [<log_file>]      Remap Rust backtraces/logs to .sr lines
+    roundtrip-check <file.rs>                    Verify rs -> sr -> rs via rustc
     format [--check] <file.sr>                   Format SimpleRust source canonically
     benchmark <file.sr> <ref.rs> [--runs N]      Benchmark SimpleRust against reference Rust
     lsp                                          Start Language Server Protocol over stdio
@@ -62,6 +68,7 @@ fn main() -> ExitCode {
             }
             let input = Path::new(&args[1]);
             let mut out: Option<&Path> = None;
+            let mut sourcemap_out: Option<&Path> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -73,13 +80,21 @@ fn main() -> ExitCode {
                         eprintln!("error: missing output path after '-o'");
                         return ExitCode::FAILURE;
                     }
+                    "--emit-sourcemap" if i + 1 < args.len() => {
+                        sourcemap_out = Some(Path::new(&args[i + 1]));
+                        i += 2;
+                    }
+                    "--emit-sourcemap" => {
+                        eprintln!("error: missing output path after '--emit-sourcemap'");
+                        return ExitCode::FAILURE;
+                    }
                     other => {
                         eprintln!("error: unknown option '{other}'");
                         return ExitCode::FAILURE;
                     }
                 }
             }
-            match transpile_file(input, out) {
+            match transpile_file_with_sourcemap(input, out, sourcemap_out) {
                 Ok(rust_code) => {
                     if out.is_none() {
                         print!("{rust_code}");
@@ -214,9 +229,12 @@ fn main() -> ExitCode {
         "cargo-build" => {
             let mut dir: Option<&Path> = None;
             let mut release = false;
+            let mut online = false;
             for arg in args.iter().skip(1) {
                 if arg == "--release" {
                     release = true;
+                } else if arg == "--online" {
+                    online = true;
                 } else if arg.starts_with('-') {
                     eprintln!("error: unknown option '{arg}'");
                     return ExitCode::FAILURE;
@@ -227,7 +245,11 @@ fn main() -> ExitCode {
                     dir = Some(Path::new(arg));
                 }
             }
-            match build_cargo_project(dir.unwrap_or_else(|| Path::new(".")), release) {
+            match build_cargo_project_with_opts(
+                dir.unwrap_or_else(|| Path::new(".")),
+                release,
+                online,
+            ) {
                 Ok(bin) => {
                     println!("cargo built: {}", bin.display());
                     ExitCode::SUCCESS
@@ -319,38 +341,66 @@ fn main() -> ExitCode {
             }
         }
         "review" => {
-            if args.len() < 2 || args.len() > 3 {
-                eprintln!("error: usage: simplerust review <file.rs> [<new.rs>]");
-                return ExitCode::FAILURE;
-            }
-            let first = Path::new(&args[1]);
-            let second = args.get(2).map(Path::new);
-            match review_files(first, second) {
-                Ok(rendered) => {
-                    print!("{rendered}");
-                    ExitCode::SUCCESS
+            if args.len() >= 2 && args[1] == "--git" {
+                if args.len() > 3 {
+                    eprintln!("error: usage: simplerust review --git [<rev-range>]");
+                    return ExitCode::FAILURE;
                 }
-                Err(err) => {
-                    eprintln!("error: {err}");
-                    ExitCode::FAILURE
+                let rev_range = args.get(2).map(String::as_str);
+                match review_git(Path::new("."), rev_range) {
+                    Ok(rendered) => {
+                        print!("{rendered}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        ExitCode::FAILURE
+                    }
+                }
+            } else {
+                if args.len() < 2 || args.len() > 3 {
+                    eprintln!("error: usage: simplerust review <file.rs> [<new.rs>]");
+                    return ExitCode::FAILURE;
+                }
+                let first = Path::new(&args[1]);
+                let second = args.get(2).map(Path::new);
+                match review_files(first, second) {
+                    Ok(rendered) => {
+                        print!("{rendered}");
+                        ExitCode::SUCCESS
+                    }
+                    Err(err) => {
+                        eprintln!("error: {err}");
+                        ExitCode::FAILURE
+                    }
                 }
             }
         }
         "eject" => {
             if args.len() < 4 || args[2] != "-o" {
-                eprintln!("error: usage: simplerust eject <src_dir> -o <dst_dir> [--no-fmt]");
+                eprintln!(
+                    "error: usage: simplerust eject <src_dir> -o <dst_dir> [--no-fmt] [--no-sourcemap]"
+                );
                 return ExitCode::FAILURE;
             }
             let mut run_rustfmt = true;
+            let mut emit_sourcemap = true;
             for flag in args.iter().skip(4) {
                 if flag == "--no-fmt" {
                     run_rustfmt = false;
+                } else if flag == "--no-sourcemap" {
+                    emit_sourcemap = false;
                 } else {
                     eprintln!("error: unknown option '{flag}'");
                     return ExitCode::FAILURE;
                 }
             }
-            match eject_project(Path::new(&args[1]), Path::new(&args[3]), run_rustfmt) {
+            match eject_project_with_opts(
+                Path::new(&args[1]),
+                Path::new(&args[3]),
+                run_rustfmt,
+                emit_sourcemap,
+            ) {
                 Ok(report) => {
                     println!(
                         "ejected {} Rust file(s) to '{}' (rustfmt: {})",
@@ -366,6 +416,61 @@ fn main() -> ExitCode {
                 }
                 Err(err) => {
                     eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "symbolize" => {
+            if args.len() < 2 || args.len() > 3 {
+                eprintln!("error: usage: simplerust symbolize <sourcemap.json> [<log_file>]");
+                return ExitCode::FAILURE;
+            }
+            let map_json = match fs::read_to_string(&args[1]) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("error: failed to read '{}': {err}", args[1]);
+                    return ExitCode::FAILURE;
+                }
+            };
+            let log_text = if let Some(log_path) = args.get(2) {
+                match fs::read_to_string(log_path) {
+                    Ok(s) => s,
+                    Err(err) => {
+                        eprintln!("error: failed to read '{log_path}': {err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            } else {
+                let mut buf = String::new();
+                if let Err(err) = io::stdin().read_to_string(&mut buf) {
+                    eprintln!("error: failed to read stdin: {err}");
+                    return ExitCode::FAILURE;
+                }
+                buf
+            };
+            match symbolize_text(&log_text, &map_json) {
+                Ok(out) => {
+                    print!("{out}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "roundtrip-check" => {
+            if args.len() != 2 {
+                eprintln!("error: usage: simplerust roundtrip-check <file.rs>");
+                return ExitCode::FAILURE;
+            }
+            match roundtrip_check_file(Path::new(&args[1])) {
+                Ok(()) => {
+                    println!("roundtrip-check passed: {}", args[1]);
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("{err}");
                     ExitCode::FAILURE
                 }
             }

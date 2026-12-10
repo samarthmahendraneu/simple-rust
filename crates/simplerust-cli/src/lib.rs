@@ -14,8 +14,11 @@ use simplerust_format::format_source;
 use simplerust_lexer::lex;
 use simplerust_parser::parse;
 use simplerust_reverse::{
-    convert_rust_to_simplerust, migrate_directory, review_rust_diff, MigrationReport,
+    convert_rust_to_simplerust, migrate_directory, review_git_diff, review_rust_diff,
+    MigrationReport,
 };
+
+use crate::lsp::{json_escape, JsonParser};
 
 static TEMP_COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -236,13 +239,31 @@ fn remap_multi_file_diagnostics(stderr: &str, mappings: &[TranspiledFile]) -> St
 
 /// Transpiles a `.sr` file to Rust source, optionally writing to `out_path`.
 pub fn transpile_file(input: &Path, out_path: Option<&Path>) -> Result<String, String> {
+    transpile_file_with_sourcemap(input, out_path, None)
+}
+
+/// Transpiles a `.sr` file to Rust source and optionally writes both Rust output and JSON sourcemap.
+pub fn transpile_file_with_sourcemap(
+    input: &Path,
+    out_path: Option<&Path>,
+    sourcemap_out: Option<&Path>,
+) -> Result<String, String> {
     let source = fs::read_to_string(input)
         .map_err(|e| format!("failed to read '{}': {e}", input.display()))?;
     let name = input.display().to_string();
+    let sr_file = SourceFile::new(&name, &source);
     let compiled = compile_source(&name, &source)?;
     if let Some(out) = out_path {
         fs::write(out, &compiled.rust_code)
             .map_err(|e| format!("failed to write '{}': {e}", out.display()))?;
+    }
+    if let Some(sm_out) = sourcemap_out {
+        let rs_name = out_path
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| input.with_extension("rs").display().to_string());
+        let json = compiled.source_map.to_json(&rs_name, &sr_file);
+        fs::write(sm_out, json)
+            .map_err(|e| format!("failed to write '{}': {e}", sm_out.display()))?;
     }
     Ok(compiled.rust_code)
 }
@@ -514,91 +535,169 @@ pub fn test_file(input: &Path) -> Result<Output, String> {
         .map_err(|e| format!("failed to execute test binary: {e}"))
 }
 
-/// Generates a Cargo package inside `<project_dir>/.simplerust` from `simplerust.toml`
-/// and `src/{lib,main}.sr` and builds it via `cargo build --offline`.
+/// Generates a Cargo package or workspace inside `<project_dir>/.simplerust` from `simplerust.toml`
+/// and builds it via `cargo build` (offline by default).
 pub fn build_cargo_project(project_dir: &Path, release: bool) -> Result<PathBuf, String> {
+    build_cargo_project_with_opts(project_dir, release, false)
+}
+
+/// Generates a Cargo package or workspace inside `<project_dir>/.simplerust` from `simplerust.toml`
+/// and builds it via `cargo build`, optionally allowing online crate resolution.
+pub fn build_cargo_project_with_opts(
+    project_dir: &Path,
+    release: bool,
+    online: bool,
+) -> Result<PathBuf, String> {
     let manifest_path = project_dir.join("simplerust.toml");
     let manifest_src = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("failed to read '{}': {e}", manifest_path.display()))?;
-    let main_sr = project_dir.join("src").join("main.sr");
-    let lib_sr = project_dir.join("src").join("lib.sr");
-    if !main_sr.exists() && !lib_sr.exists() {
-        return Err(format!(
-            "missing entry file '{}' or '{}'",
-            main_sr.display(),
-            lib_sr.display()
-        ));
-    }
 
-    let pkg_name =
-        parse_package_field(&manifest_src, "name").unwrap_or_else(|| "simplerust_app".to_string());
-    let pkg_version =
-        parse_package_field(&manifest_src, "version").unwrap_or_else(|| "0.1.0".to_string());
-    let pkg_edition =
-        parse_package_field(&manifest_src, "edition").unwrap_or_else(|| "2021".to_string());
-    validate_cargo_package_meta(&pkg_name, &pkg_version, &pkg_edition)?;
-
-    let extra_sections = extract_toml_tables(
-        &manifest_src,
-        &[
-            "lib",
-            "[bin]",
-            "dependencies",
-            "dev-dependencies",
-            "build-dependencies",
-            "features",
-            "profile",
-            "target",
-        ],
-    );
-
+    let workspace_members = parse_toml_string_array(&manifest_src, "workspace", "members");
     let cargo_root = project_dir.join(".simplerust");
-    let src_dir = cargo_root.join("src");
-    if src_dir.exists() {
-        let _ = fs::remove_dir_all(&src_dir);
-    }
-    fs::create_dir_all(&src_dir)
-        .map_err(|e| format!("failed to create '{}': {e}", src_dir.display()))?;
-
-    let mut cargo_toml = format!(
-        "[package]\nname = \"{pkg_name}\"\nversion = \"{pkg_version}\"\nedition = \"{pkg_edition}\"\n\n[workspace]\n"
-    );
-    if !extra_sections.is_empty() {
-        cargo_toml.push('\n');
-        cargo_toml.push_str(&extra_sections);
-        if !cargo_toml.ends_with('\n') {
-            cargo_toml.push('\n');
+    if cargo_root.exists() {
+        let target_backup = cargo_root.join("target");
+        if let Ok(entries) = fs::read_dir(&cargo_root) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p != target_backup {
+                    if p.is_dir() {
+                        let _ = fs::remove_dir_all(&p);
+                    } else {
+                        let _ = fs::remove_file(&p);
+                    }
+                }
+            }
         }
     }
-    fs::write(cargo_root.join("Cargo.toml"), cargo_toml)
-        .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
+    fs::create_dir_all(&cargo_root)
+        .map_err(|e| format!("failed to create '{}': {e}", cargo_root.display()))?;
 
     let mut visited = HashSet::new();
     let mut mappings = Vec::new();
-    if lib_sr.exists() {
-        transpile_module_tree(
-            &lib_sr,
-            &src_dir.join("lib.rs"),
+    let canonical_project =
+        fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+    let canonical_cargo_root = fs::canonicalize(&cargo_root).unwrap_or_else(|_| cargo_root.clone());
+
+    let primary_pkg_name: String;
+    if !workspace_members.is_empty() {
+        let ws_sections = extract_toml_tables(&manifest_src, &["workspace", "profile", "patch"]);
+        let rewritten_ws = rewrite_toml_dependency_paths(
+            &ws_sections,
+            project_dir,
+            &canonical_project,
+            &cargo_root,
+            &canonical_cargo_root,
+        );
+        let mut root_cargo_toml = if rewritten_ws.trim().is_empty() {
+            let quoted: Vec<String> = workspace_members
+                .iter()
+                .map(|m| format!("\"{m}\""))
+                .collect();
+            format!(
+                "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
+                quoted.join(", ")
+            )
+        } else {
+            rewritten_ws
+        };
+        if !root_cargo_toml.ends_with('\n') {
+            root_cargo_toml.push('\n');
+        }
+        fs::write(cargo_root.join("Cargo.toml"), root_cargo_toml)
+            .map_err(|e| format!("failed to write workspace Cargo.toml: {e}"))?;
+
+        let mut detected_bin: Option<String> = None;
+        for member in &workspace_members {
+            validate_workspace_member_path(member)?;
+            let m_src = project_dir.join(member);
+            let m_dst = cargo_root.join(member);
+            if !m_src.is_dir() {
+                return Err(format!(
+                    "workspace member '{}' directory '{}' not found",
+                    member,
+                    m_src.display()
+                ));
+            }
+            if m_src.join("simplerust.toml").is_file() {
+                let mut member_files = Vec::new();
+                let (m_name, _m_edition) = prepare_simplerust_crate_for_cargo(
+                    &m_src,
+                    &m_dst,
+                    false,
+                    project_dir,
+                    &canonical_project,
+                    &cargo_root,
+                    &canonical_cargo_root,
+                    &mut visited,
+                    &mut mappings,
+                    &mut member_files,
+                )?;
+                if detected_bin.is_none()
+                    && (m_src.join("src").join("main.sr").is_file()
+                        || m_src.join("src").join("main.rs").is_file())
+                {
+                    detected_bin = Some(m_name);
+                }
+            } else if m_src.join("Cargo.toml").is_file() {
+                let mut copied = Vec::new();
+                copy_rust_crate_dir(
+                    &m_src,
+                    &m_dst,
+                    &m_src,
+                    &canonical_project,
+                    &m_dst,
+                    &canonical_cargo_root,
+                    &mut copied,
+                )?;
+                let rs_manifest = fs::read_to_string(m_src.join("Cargo.toml")).unwrap_or_default();
+                if detected_bin.is_none()
+                    && (m_src.join("src").join("main.rs").is_file()
+                        || rs_manifest.contains("[[bin]]"))
+                {
+                    detected_bin = parse_package_field(&rs_manifest, "name");
+                }
+            } else {
+                return Err(format!(
+                    "workspace member '{}' has neither simplerust.toml nor Cargo.toml",
+                    member
+                ));
+            }
+        }
+        primary_pkg_name = detected_bin.unwrap_or_default();
+    } else {
+        let mut crate_files = Vec::new();
+        let (pkg_name, _pkg_edition) = prepare_simplerust_crate_for_cargo(
+            project_dir,
+            &cargo_root,
             true,
+            project_dir,
+            &canonical_project,
+            &cargo_root,
+            &canonical_cargo_root,
             &mut visited,
             &mut mappings,
+            &mut crate_files,
         )?;
-    }
-    if main_sr.exists() {
-        transpile_module_tree(
-            &main_sr,
-            &src_dir.join("main.rs"),
-            true,
-            &mut visited,
-            &mut mappings,
-        )?;
+        primary_pkg_name = pkg_name;
     }
 
+    let sourcemap_json = serialize_transpiled_sourcemap(&mappings);
+    fs::write(
+        cargo_root.join(".simplerust-sourcemap.json"),
+        sourcemap_json,
+    )
+    .map_err(|e| format!("failed to write .simplerust-sourcemap.json: {e}"))?;
+
     let mut cmd = Command::new("cargo");
-    cmd.arg("build")
-        .arg("--offline")
-        .arg("--manifest-path")
+    cmd.arg("build");
+    if !online {
+        cmd.arg("--offline");
+    }
+    cmd.arg("--manifest-path")
         .arg(cargo_root.join("Cargo.toml"));
+    if !workspace_members.is_empty() {
+        cmd.arg("--workspace");
+    }
     if release {
         cmd.arg("--release");
     }
@@ -611,12 +710,351 @@ pub fn build_cargo_project(project_dir: &Path, release: bool) -> Result<PathBuf,
     }
 
     let profile = if release { "release" } else { "debug" };
-    let exe_name = if std::env::consts::EXE_EXTENSION.is_empty() {
-        pkg_name
+    if primary_pkg_name.is_empty() {
+        Ok(cargo_root.join("target").join(profile))
     } else {
-        format!("{pkg_name}.{}", std::env::consts::EXE_EXTENSION)
+        let exe_name = if std::env::consts::EXE_EXTENSION.is_empty() {
+            primary_pkg_name
+        } else {
+            format!("{primary_pkg_name}.{}", std::env::consts::EXE_EXTENSION)
+        };
+        Ok(cargo_root.join("target").join(profile).join(exe_name))
+    }
+}
+
+fn validate_workspace_member_path(member: &str) -> Result<(), String> {
+    if member.is_empty() {
+        return Err("workspace member path cannot be empty".to_string());
+    }
+    let p = Path::new(member);
+    if p.is_absolute()
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "unsafe workspace member path '{member}': must be relative without '..'"
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_simplerust_crate_for_cargo(
+    src_dir: &Path,
+    dst_dir: &Path,
+    include_empty_workspace: bool,
+    orig_ws_root: &Path,
+    canonical_orig_ws: &Path,
+    dst_ws_root: &Path,
+    canonical_dst_ws: &Path,
+    visited: &mut HashSet<PathBuf>,
+    mappings: &mut Vec<TranspiledFile>,
+    emitted_rs_files: &mut Vec<PathBuf>,
+) -> Result<(String, String), String> {
+    let manifest_path = src_dir.join("simplerust.toml");
+    let manifest_src = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("failed to read '{}': {e}", manifest_path.display()))?;
+    let main_sr = src_dir.join("src").join("main.sr");
+    let lib_sr = src_dir.join("src").join("lib.sr");
+    if !main_sr.exists() && !lib_sr.exists() {
+        return Err(format!(
+            "missing entry file '{}' or '{}'",
+            main_sr.display(),
+            lib_sr.display()
+        ));
+    }
+
+    let fallback = sanitize_crate_name(
+        src_dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("simplerust_app"),
+    );
+    let (cargo_toml, pkg_name, pkg_edition) = generate_cargo_toml(
+        Some(&manifest_src),
+        &fallback,
+        include_empty_workspace,
+        src_dir,
+        canonical_orig_ws,
+        dst_dir,
+        canonical_dst_ws,
+        false,
+        false,
+    )?;
+
+    let src_out = dst_dir.join("src");
+    fs::create_dir_all(&src_out)
+        .map_err(|e| format!("failed to create '{}': {e}", src_out.display()))?;
+    fs::write(dst_dir.join("Cargo.toml"), cargo_toml)
+        .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
+
+    let start_idx = mappings.len();
+    if lib_sr.exists() {
+        transpile_module_tree(&lib_sr, &src_out.join("lib.rs"), true, visited, mappings)?;
+    }
+    if main_sr.exists() {
+        transpile_module_tree(&main_sr, &src_out.join("main.rs"), true, visited, mappings)?;
+    }
+    for m in &mappings[start_idx..] {
+        emitted_rs_files.push(m.rs_path.clone());
+    }
+
+    // Support build scripts and Cargo integration tests inside crates.
+    let build_sr = src_dir.join("build.sr");
+    let build_rs = src_dir.join("build.rs");
+    if build_sr.is_file() {
+        let code = transpile_file(&build_sr, Some(&dst_dir.join("build.rs")))?;
+        let _ = code;
+        emitted_rs_files.push(dst_dir.join("build.rs"));
+    } else if build_rs.is_file() {
+        fs::copy(&build_rs, dst_dir.join("build.rs"))
+            .map_err(|e| format!("failed to copy build.rs: {e}"))?;
+    }
+    let tests_dir = src_dir.join("tests");
+    if tests_dir.is_dir() {
+        copy_or_transpile_test_dir(
+            &tests_dir,
+            &dst_dir.join("tests"),
+            visited,
+            mappings,
+            emitted_rs_files,
+        )?;
+    }
+    let _ = (orig_ws_root, dst_ws_root);
+    Ok((pkg_name, pkg_edition))
+}
+
+fn copy_or_transpile_test_dir(
+    src_dir: &Path,
+    dst_dir: &Path,
+    visited: &mut HashSet<PathBuf>,
+    mappings: &mut Vec<TranspiledFile>,
+    emitted_rs_files: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    fs::create_dir_all(dst_dir)
+        .map_err(|e| format!("failed to create '{}': {e}", dst_dir.display()))?;
+    let mut entries: Vec<PathBuf> = fs::read_dir(src_dir)
+        .map_err(|e| format!("failed to read '{}': {e}", src_dir.display()))?
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .collect();
+    entries.sort();
+    for path in entries {
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let Some(name) = path.file_name() else {
+            continue;
+        };
+        if meta.is_dir() {
+            copy_or_transpile_test_dir(
+                &path,
+                &dst_dir.join(name),
+                visited,
+                mappings,
+                emitted_rs_files,
+            )?;
+        } else if path.extension().and_then(|s| s.to_str()) == Some("sr") {
+            let out_rs = dst_dir.join(name).with_extension("rs");
+            transpile_module_tree(&path, &out_rs, true, visited, mappings)?;
+            emitted_rs_files.push(out_rs);
+        } else {
+            let out_other = dst_dir.join(name);
+            fs::copy(&path, &out_other)
+                .map_err(|e| format!("failed to copy '{}': {e}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_rust_crate_dir(
+    root: &Path,
+    dst_root: &Path,
+    orig_crate_dir: &Path,
+    canonical_orig_ws: &Path,
+    dst_crate_dir: &Path,
+    canonical_dst_ws: &Path,
+    visited_dirs: &mut Vec<PathBuf>,
+) -> Result<(), String> {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(cur) = stack.pop() {
+        if let Ok(canon) = fs::canonicalize(&cur) {
+            if visited_dirs.contains(&canon) {
+                continue;
+            }
+            visited_dirs.push(canon);
+        }
+        let entries: Vec<PathBuf> = fs::read_dir(&cur)
+            .map_err(|e| format!("failed to read '{}': {e}", cur.display()))?
+            .filter_map(|e| e.ok().map(|entry| entry.path()))
+            .collect();
+        for p in entries {
+            let Ok(meta) = fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                if matches!(
+                    p.file_name().and_then(|s| s.to_str()),
+                    Some("target" | ".simplerust" | ".git")
+                ) {
+                    continue;
+                }
+                stack.push(p);
+            } else {
+                let rel = p
+                    .strip_prefix(root)
+                    .map_err(|_| format!("path '{}' escaped '{}'", p.display(), root.display()))?;
+                let out_path = dst_root.join(rel);
+                if let Some(parent) = out_path.parent() {
+                    fs::create_dir_all(parent)
+                        .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
+                }
+                if rel == Path::new("Cargo.toml") {
+                    let raw = fs::read_to_string(&p)
+                        .map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
+                    let rewritten = rewrite_toml_dependency_paths(
+                        &raw,
+                        orig_crate_dir,
+                        canonical_orig_ws,
+                        dst_crate_dir,
+                        canonical_dst_ws,
+                    );
+                    fs::write(&out_path, rewritten)
+                        .map_err(|e| format!("failed to write '{}': {e}", out_path.display()))?;
+                } else {
+                    fs::copy(&p, &out_path)
+                        .map_err(|e| format!("failed to copy '{}': {e}", p.display()))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_cargo_toml(
+    manifest_src: Option<&str>,
+    fallback_name: &str,
+    include_empty_workspace: bool,
+    orig_crate_dir: &Path,
+    canonical_orig_ws: &Path,
+    dst_crate_dir: &Path,
+    canonical_dst_ws: &Path,
+    root_level_main: bool,
+    root_level_lib: bool,
+) -> Result<(String, String, String), String> {
+    let (pkg_name, pkg_version, pkg_edition, pkg_extras, extra_sections) = if let Some(src) =
+        manifest_src
+    {
+        let name = parse_package_field(src, "name").unwrap_or_else(|| fallback_name.to_string());
+        let has_ws_version = has_package_key(src, "version.workspace");
+        let has_ws_edition = has_package_key(src, "edition.workspace");
+        let version = if has_ws_version {
+            String::new()
+        } else {
+            parse_package_field(src, "version").unwrap_or_else(|| "0.1.0".to_string())
+        };
+        let edition = if has_ws_edition {
+            String::new()
+        } else {
+            parse_package_field(src, "edition").unwrap_or_else(|| "2021".to_string())
+        };
+        validate_cargo_name(&name)?;
+        if !version.is_empty()
+            && !version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        {
+            return Err(format!("invalid Cargo package version '{version}'"));
+        }
+        if !edition.is_empty() && !matches!(edition.as_str(), "2015" | "2018" | "2021" | "2024") {
+            return Err(format!(
+                "unsupported Rust edition '{edition}' (expected 2015, 2018, 2021, or 2024)"
+            ));
+        }
+        let pkg_extras = extract_package_extra_lines(src, &["name", "version", "edition"]);
+        let extra = extract_toml_tables(
+            src,
+            &[
+                "lib",
+                "[bin]",
+                "dependencies",
+                "dev-dependencies",
+                "build-dependencies",
+                "features",
+                "profile",
+                "target",
+                "lints",
+            ],
+        );
+        let rewritten_extra = rewrite_toml_dependency_paths(
+            &extra,
+            orig_crate_dir,
+            canonical_orig_ws,
+            dst_crate_dir,
+            canonical_dst_ws,
+        );
+        (
+            name,
+            version,
+            if edition.is_empty() {
+                "2021".to_string()
+            } else {
+                edition
+            },
+            pkg_extras,
+            rewritten_extra,
+        )
+    } else {
+        (
+            fallback_name.to_string(),
+            "0.1.0".to_string(),
+            "2021".to_string(),
+            String::new(),
+            String::new(),
+        )
     };
-    Ok(cargo_root.join("target").join(profile).join(exe_name))
+
+    let mut cargo_toml = format!("[package]\nname = \"{pkg_name}\"\n");
+    if !pkg_version.is_empty() {
+        cargo_toml.push_str(&format!("version = \"{pkg_version}\"\n"));
+    }
+    if manifest_src
+        .map(|s| !has_package_key(s, "edition.workspace"))
+        .unwrap_or(true)
+    {
+        cargo_toml.push_str(&format!("edition = \"{pkg_edition}\"\n"));
+    }
+    if !pkg_extras.is_empty() {
+        cargo_toml.push_str(&pkg_extras);
+        if !pkg_extras.ends_with('\n') {
+            cargo_toml.push('\n');
+        }
+    }
+    if include_empty_workspace {
+        cargo_toml.push_str("\n[workspace]\n");
+    }
+    if root_level_main {
+        cargo_toml.push_str(&format!(
+            "\n[[bin]]\nname = \"{pkg_name}\"\npath = \"main.rs\"\n"
+        ));
+    }
+    if root_level_lib {
+        cargo_toml.push_str("\n[lib]\npath = \"lib.rs\"\n");
+    }
+    if !extra_sections.is_empty() {
+        cargo_toml.push('\n');
+        cargo_toml.push_str(&extra_sections);
+        if !cargo_toml.ends_with('\n') {
+            cargo_toml.push('\n');
+        }
+    }
+    Ok((cargo_toml, pkg_name, pkg_edition))
 }
 
 fn validate_cargo_name(name: &str) -> Result<(), String> {
@@ -635,21 +1073,219 @@ fn validate_cargo_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn validate_cargo_package_meta(name: &str, version: &str, edition: &str) -> Result<(), String> {
-    validate_cargo_name(name)?;
-    if version.is_empty()
-        || !version
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
-    {
-        return Err(format!("invalid Cargo package version '{version}'"));
+fn has_package_key(src: &str, key: &str) -> bool {
+    let mut current_section = "";
+    for raw_line in src.split('\n') {
+        let trimmed = strip_toml_comment(raw_line.trim_end_matches('\r')).trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(hdr) = parse_toml_table_header(trimmed) {
+            current_section = hdr;
+            continue;
+        }
+        if current_section == "package" {
+            if let Some((lhs, _)) = trimmed.split_once('=') {
+                if lhs.trim() == key {
+                    return true;
+                }
+            }
+        }
     }
-    if !matches!(edition, "2015" | "2018" | "2021" | "2024") {
-        return Err(format!(
-            "unsupported Rust edition '{edition}' (expected 2015, 2018, 2021, or 2024)"
+    false
+}
+
+fn extract_package_extra_lines(src: &str, exclude_keys: &[&str]) -> String {
+    let mut current_section = "";
+    let mut bracket_depth = 0usize;
+    let mut lines = Vec::new();
+    for raw_line in src.split('\n') {
+        let line = raw_line.trim_end_matches('\r');
+        let trimmed = strip_toml_comment(line).trim();
+        if bracket_depth == 0 {
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(hdr) = parse_toml_table_header(trimmed) {
+                current_section = hdr;
+                continue;
+            }
+            if current_section == "package" {
+                if let Some((lhs, _)) = trimmed.split_once('=') {
+                    let key = lhs.trim();
+                    if exclude_keys.contains(&key) {
+                        bracket_depth = update_toml_bracket_depth(0, trimmed);
+                        continue;
+                    }
+                    bracket_depth = update_toml_bracket_depth(0, trimmed);
+                    lines.push(line.to_string());
+                }
+            }
+        } else if current_section == "package" {
+            bracket_depth = update_toml_bracket_depth(bracket_depth, trimmed);
+            lines.push(line.to_string());
+        }
+    }
+    if lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n", lines.join("\n"))
+    }
+}
+
+fn parse_toml_string_array(src: &str, section: &str, key: &str) -> Vec<String> {
+    let mut current_section = "";
+    let mut collecting = false;
+    let mut depth = 0usize;
+    let mut buf = String::new();
+    for raw_line in src.split('\n') {
+        let trimmed = strip_toml_comment(raw_line.trim_end_matches('\r')).trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !collecting {
+            if let Some(hdr) = parse_toml_table_header(trimmed) {
+                current_section = hdr;
+                continue;
+            }
+            if current_section == section {
+                if let Some((lhs, rhs)) = trimmed.split_once('=') {
+                    if lhs.trim() == key {
+                        buf.push_str(rhs.trim());
+                        depth = update_toml_bracket_depth(0, rhs);
+                        if depth == 0 {
+                            break;
+                        }
+                        collecting = true;
+                    }
+                }
+            }
+        } else {
+            buf.push(' ');
+            buf.push_str(trimmed);
+            depth = update_toml_bracket_depth(depth, trimmed);
+            if depth == 0 {
+                break;
+            }
+        }
+    }
+    let Some(inner) = buf
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in inner.split(',') {
+        if let Some(s) = parse_toml_string_literal(item) {
+            if !s.is_empty() {
+                out.push(s);
+            }
+        }
+    }
+    out
+}
+
+fn rewrite_toml_dependency_paths(
+    toml_src: &str,
+    orig_crate_dir: &Path,
+    canonical_orig_ws: &Path,
+    _dst_crate_dir: &Path,
+    _canonical_dst_ws: &Path,
+) -> String {
+    let mut out = Vec::new();
+    for raw_line in toml_src.split('\n') {
+        let line = raw_line.trim_end_matches('\r');
+        out.push(rewrite_path_attr_in_line(
+            line,
+            orig_crate_dir,
+            canonical_orig_ws,
         ));
     }
-    Ok(())
+    out.join("\n")
+}
+
+fn rewrite_path_attr_in_line(
+    line: &str,
+    orig_crate_dir: &Path,
+    canonical_orig_ws: &Path,
+) -> String {
+    let mut result = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(pos) = rest.find("path") {
+        let before_ok = pos == 0
+            || !rest[..pos]
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        result.push_str(&rest[..pos]);
+        let after_key = &rest[pos + 4..];
+        let trimmed_eq = after_key.trim_start();
+        if before_ok && trimmed_eq.starts_with('=') {
+            let ws_before_eq = after_key.len() - trimmed_eq.len();
+            let after_eq = &trimmed_eq[1..];
+            let trimmed_val = after_eq.trim_start();
+            let ws_after_eq = after_eq.len() - trimmed_val.len();
+            if let Some(quote) = trimmed_val
+                .chars()
+                .next()
+                .filter(|&c| c == '"' || c == '\'')
+            {
+                if let Some(end_q) = trimmed_val[1..].find(quote) {
+                    let raw_rel = &trimmed_val[1..1 + end_q];
+                    let resolved =
+                        resolve_external_path(raw_rel, orig_crate_dir, canonical_orig_ws);
+                    result.push_str("path");
+                    result.push_str(&after_key[..ws_before_eq]);
+                    result.push('=');
+                    result.push_str(&after_eq[..ws_after_eq]);
+                    result.push('"');
+                    result.push_str(&resolved);
+                    result.push('"');
+                    rest = &trimmed_val[1 + end_q + 1..];
+                    continue;
+                }
+            }
+        }
+        result.push_str("path");
+        rest = after_key;
+    }
+    result.push_str(rest);
+    result
+}
+
+fn resolve_external_path(raw_rel: &str, orig_crate_dir: &Path, canonical_orig_ws: &Path) -> String {
+    let candidate = Path::new(raw_rel);
+    if candidate.is_absolute() {
+        return raw_rel.to_string();
+    }
+    let joined = orig_crate_dir.join(candidate);
+    if let Ok(canon) = fs::canonicalize(&joined) {
+        if canon.starts_with(canonical_orig_ws) {
+            return raw_rel.to_string();
+        }
+        return canon.to_string_lossy().replace('\\', "/");
+    }
+    raw_rel.to_string()
+}
+
+fn serialize_transpiled_sourcemap(mappings: &[TranspiledFile]) -> String {
+    let mut entries = Vec::new();
+    for m in mappings {
+        let rs_esc = json_escape(&m.rs_path.display().to_string());
+        let sr_esc = json_escape(&m.sr_name);
+        for rs_line in 1..=m.source_map.line_count() {
+            if let Some(span) = m.source_map.lookup_rust_line(rs_line) {
+                let lc = m.sr_file.line_col(span.start);
+                entries.push(format!(
+                    "{{\"rs_file\":\"{rs_esc}\",\"sr_file\":\"{sr_esc}\",\"rs_line\":{rs_line},\"sr_line\":{},\"sr_col\":{}}}",
+                    lc.line, lc.col
+                ));
+            }
+        }
+    }
+    format!("{{\"version\":1,\"mappings\":[{}]}}", entries.join(","))
 }
 
 fn strip_toml_comment(line: &str) -> &str {
@@ -865,6 +1501,165 @@ pub fn review_files(first: &Path, second: Option<&Path>) -> Result<String, Strin
     }
 }
 
+/// Renders a Git commit or diff range inside `repo_dir` as readable SimpleRust.
+pub fn review_git(repo_dir: &Path, rev_range: Option<&str>) -> Result<String, String> {
+    review_git_diff(repo_dir, rev_range)
+}
+
+/// Symbolizes Rust panic/backtrace/diagnostic lines back to `.sr` locations using a JSON sourcemap.
+pub fn symbolize_text(log_text: &str, sourcemap_json: &str) -> Result<String, String> {
+    let root =
+        JsonParser::parse(sourcemap_json).map_err(|e| format!("invalid sourcemap JSON: {e}"))?;
+    let default_rs = root.get("rs_file").and_then(|v| v.as_str());
+    let default_sr = root.get("sr_file").and_then(|v| v.as_str());
+    let mappings_arr = root
+        .get("mappings")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "invalid sourcemap JSON: missing 'mappings' array".to_string())?;
+
+    struct MapEntry {
+        rs_needles: Vec<String>,
+        rs_line: usize,
+        sr_file: String,
+        sr_line: usize,
+        sr_col: usize,
+    }
+
+    let mut entries: Vec<MapEntry> = Vec::with_capacity(mappings_arr.len());
+    for item in mappings_arr {
+        let Some(rs_line) = item.get("rs_line").and_then(|v| v.as_usize()) else {
+            continue;
+        };
+        let Some(sr_line) = item.get("sr_line").and_then(|v| v.as_usize()) else {
+            continue;
+        };
+        let sr_col = item.get("sr_col").and_then(|v| v.as_usize()).unwrap_or(1);
+        let rs_file = item
+            .get("rs_file")
+            .and_then(|v| v.as_str())
+            .or(default_rs)
+            .ok_or_else(|| "invalid sourcemap entry: missing 'rs_file'".to_string())?;
+        let sr_file = item
+            .get("sr_file")
+            .and_then(|v| v.as_str())
+            .or(default_sr)
+            .ok_or_else(|| "invalid sourcemap entry: missing 'sr_file'".to_string())?;
+
+        let mut needles = vec![rs_file.to_string()];
+        if let Some(pos) = rs_file
+            .find("/.simplerust/")
+            .or_else(|| rs_file.find("\\.simplerust\\"))
+        {
+            needles.push(rs_file[pos + 13..].to_string());
+        }
+        if let Some(pos) = rs_file.find("/src/").or_else(|| rs_file.find("\\src\\")) {
+            let tail = &rs_file[pos + 1..];
+            if !needles.iter().any(|n| n == tail) {
+                needles.push(tail.to_string());
+            }
+        }
+        if let Some(fname) = Path::new(rs_file).file_name().and_then(|s| s.to_str()) {
+            if !needles.iter().any(|n| n == fname) {
+                needles.push(fname.to_string());
+            }
+        }
+        // Prefer longest/most specific needles first.
+        needles.sort_by_key(|b| std::cmp::Reverse(b.len()));
+        entries.push(MapEntry {
+            rs_needles: needles,
+            rs_line,
+            sr_file: sr_file.to_string(),
+            sr_line,
+            sr_col,
+        });
+    }
+
+    let mut out_lines = Vec::new();
+    for line in log_text.lines() {
+        let mut current = line.to_string();
+        'line_loop: for e in &entries {
+            for needle in &e.rs_needles {
+                if let Some(idx) = find_path_with_boundary(&current, needle) {
+                    let after = &current[idx + needle.len()..];
+                    if let Some(rest) = after.strip_prefix(':') {
+                        let digits: String =
+                            rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        if let Ok(parsed_line) = digits.parse::<usize>() {
+                            if parsed_line == e.rs_line {
+                                let mut tail = &rest[digits.len()..];
+                                // Consume optional `:col` right after `:line`
+                                if let Some(after_col_colon) = tail.strip_prefix(':') {
+                                    let col_digits_len = after_col_colon
+                                        .bytes()
+                                        .take_while(|b| b.is_ascii_digit())
+                                        .count();
+                                    if col_digits_len > 0 {
+                                        tail = &after_col_colon[col_digits_len..];
+                                    }
+                                }
+                                current = format!(
+                                    "{}{}:{}:{}{tail}",
+                                    &current[..idx],
+                                    e.sr_file,
+                                    e.sr_line,
+                                    e.sr_col
+                                );
+                                break 'line_loop;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out_lines.push(current);
+    }
+    let mut joined = out_lines.join("\n");
+    if log_text.ends_with('\n') && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    Ok(joined)
+}
+
+/// Checks a `.rs` file through `rs -> sr -> rs -> rustc --emit=metadata`.
+pub fn roundtrip_check_file(rs_path: &Path) -> Result<(), String> {
+    let rust_src = fs::read_to_string(rs_path)
+        .map_err(|e| format!("failed to read '{}': {e}", rs_path.display()))?;
+    let sr_code = convert_rust_to_simplerust(&rust_src)?;
+    let sr_name = rs_path.with_extension("sr").display().to_string();
+    let sr_file = SourceFile::new(&sr_name, &sr_code);
+    let compiled = compile_source(&sr_name, &sr_code)?;
+
+    let temp_rs = TempFile::new("roundtrip_src", "rs");
+    let temp_rmeta = TempFile::new("roundtrip_meta", "rmeta");
+    fs::write(&temp_rs.path, &compiled.rust_code)
+        .map_err(|e| format!("failed to write temp Rust roundtrip file: {e}"))?;
+
+    let mut cmd = Command::new("rustc");
+    cmd.arg("--edition=2021");
+    if !compiled.rust_code.contains("fn main(") {
+        cmd.arg("--crate-type=lib");
+    }
+    cmd.arg("--emit=metadata")
+        .arg(&temp_rs.path)
+        .arg("-o")
+        .arg(&temp_rmeta.path);
+
+    let output = cmd
+        .output()
+        .map_err(|e| format!("failed to invoke rustc for roundtrip-check: {e}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(remap_rustc_diagnostics(
+            &stderr,
+            &temp_rs.path,
+            &sr_name,
+            &sr_file,
+            &compiled.source_map,
+        ));
+    }
+    Ok(())
+}
+
 /// Result of exporting a SimpleRust project into a standalone Cargo/Rust crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EjectReport {
@@ -873,11 +1668,21 @@ pub struct EjectReport {
     pub formatted_with_rustfmt: bool,
 }
 
-/// Ejects a SimpleRust project into a zero-lock-in, standalone Rust/Cargo crate.
+/// Ejects a SimpleRust project into a zero-lock-in, standalone Rust/Cargo crate (emits sourcemap).
 pub fn eject_project(
     src_dir: &Path,
     dst_dir: &Path,
     run_rustfmt: bool,
+) -> Result<EjectReport, String> {
+    eject_project_with_opts(src_dir, dst_dir, run_rustfmt, true)
+}
+
+/// Ejects a SimpleRust project or workspace into a zero-lock-in, standalone Rust/Cargo project.
+pub fn eject_project_with_opts(
+    src_dir: &Path,
+    dst_dir: &Path,
+    run_rustfmt: bool,
+    emit_sourcemap: bool,
 ) -> Result<EjectReport, String> {
     if !src_dir.is_dir() {
         return Err(format!("'{}' is not a directory", src_dir.display()));
@@ -886,8 +1691,9 @@ pub fn eject_project(
         .map_err(|e| format!("failed to resolve '{}': {e}", src_dir.display()))?;
     fs::create_dir_all(dst_dir)
         .map_err(|e| format!("failed to create '{}': {e}", dst_dir.display()))?;
-    let canonical_dst = fs::canonicalize(dst_dir).ok();
-    if canonical_dst.as_deref() == Some(canonical_src.as_path()) {
+    let canonical_dst = fs::canonicalize(dst_dir)
+        .map_err(|e| format!("failed to resolve '{}': {e}", dst_dir.display()))?;
+    if canonical_dst == canonical_src {
         return Err("destination directory cannot be the same as source directory".to_string());
     }
 
@@ -899,75 +1705,158 @@ pub fn eject_project(
     );
 
     let manifest_path = src_dir.join("simplerust.toml");
-    let (pkg_name, pkg_version, pkg_edition, extra_sections) = if manifest_path.is_file() {
-        let manifest_src = fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("failed to read '{}': {e}", manifest_path.display()))?;
-        let name =
-            parse_package_field(&manifest_src, "name").unwrap_or_else(|| fallback_name.clone());
-        let version =
-            parse_package_field(&manifest_src, "version").unwrap_or_else(|| "0.1.0".to_string());
-        let edition =
-            parse_package_field(&manifest_src, "edition").unwrap_or_else(|| "2021".to_string());
-        validate_cargo_package_meta(&name, &version, &edition)?;
-        let extra = extract_toml_tables(
-            &manifest_src,
-            &[
-                "lib",
-                "[bin]",
-                "dependencies",
-                "dev-dependencies",
-                "build-dependencies",
-                "features",
-                "profile",
-                "target",
-            ],
-        );
-        (name, version, edition, extra)
-    } else {
-        (
-            fallback_name,
-            "0.1.0".to_string(),
-            "2021".to_string(),
-            String::new(),
+    let manifest_src = if manifest_path.is_file() {
+        Some(
+            fs::read_to_string(&manifest_path)
+                .map_err(|e| format!("failed to read '{}': {e}", manifest_path.display()))?,
         )
+    } else {
+        None
     };
+
+    let workspace_members = manifest_src
+        .as_deref()
+        .map(|s| parse_toml_string_array(s, "workspace", "members"))
+        .unwrap_or_default();
 
     let mut report = EjectReport {
         transpiled: 0,
         files: Vec::new(),
         formatted_with_rustfmt: false,
     };
-    let mut visited_dirs = HashSet::new();
-    eject_walk(
-        src_dir,
-        src_dir,
-        dst_dir,
-        canonical_dst.as_deref(),
-        &mut visited_dirs,
-        &mut report,
-    )?;
+    let mut mappings = Vec::new();
+    let mut fmt_edition = "2021".to_string();
 
-    // Build standalone Cargo.toml (including [workspace] so enclosing workspaces never reject it).
-    let mut cargo_toml = format!(
-        "[package]\nname = \"{pkg_name}\"\nversion = \"{pkg_version}\"\nedition = \"{pkg_edition}\"\n\n[workspace]\n"
-    );
-    if !dst_dir.join("src").join("main.rs").exists() && dst_dir.join("main.rs").exists() {
-        cargo_toml.push_str(&format!(
-            "\n[[bin]]\nname = \"{pkg_name}\"\npath = \"main.rs\"\n"
-        ));
-    }
-    if !dst_dir.join("src").join("lib.rs").exists() && dst_dir.join("lib.rs").exists() {
-        cargo_toml.push_str("\n[lib]\npath = \"lib.rs\"\n");
-    }
-    if !extra_sections.is_empty() {
-        cargo_toml.push('\n');
-        cargo_toml.push_str(&extra_sections);
-        if !cargo_toml.ends_with('\n') {
-            cargo_toml.push('\n');
+    if !workspace_members.is_empty() {
+        let ws_raw = manifest_src.as_deref().unwrap_or("");
+        let ws_sections = extract_toml_tables(ws_raw, &["workspace", "profile", "patch"]);
+        let rewritten_ws = rewrite_toml_dependency_paths(
+            &ws_sections,
+            src_dir,
+            &canonical_src,
+            dst_dir,
+            &canonical_dst,
+        );
+        let mut root_cargo_toml = if rewritten_ws.trim().is_empty() {
+            let quoted: Vec<String> = workspace_members
+                .iter()
+                .map(|m| format!("\"{m}\""))
+                .collect();
+            format!(
+                "[workspace]\nresolver = \"2\"\nmembers = [{}]\n",
+                quoted.join(", ")
+            )
+        } else {
+            rewritten_ws
+        };
+        if !root_cargo_toml.ends_with('\n') {
+            root_cargo_toml.push('\n');
         }
+        fs::write(dst_dir.join("Cargo.toml"), root_cargo_toml)
+            .map_err(|e| format!("failed to write workspace Cargo.toml: {e}"))?;
+
+        for member in &workspace_members {
+            validate_workspace_member_path(member)?;
+            let m_src = src_dir.join(member);
+            let m_dst = dst_dir.join(member);
+            if !m_src.is_dir() {
+                return Err(format!(
+                    "workspace member '{}' directory '{}' not found",
+                    member,
+                    m_src.display()
+                ));
+            }
+            if m_src.join("simplerust.toml").is_file() {
+                let m_manifest = fs::read_to_string(m_src.join("simplerust.toml"))
+                    .map_err(|e| format!("failed to read member manifest: {e}"))?;
+                let mut visited_dirs = HashSet::new();
+                eject_walk(
+                    &m_src,
+                    &m_src,
+                    &m_dst,
+                    Some(&canonical_dst),
+                    &mut visited_dirs,
+                    &mut report,
+                    &mut mappings,
+                )?;
+                let m_fallback = sanitize_crate_name(
+                    m_src
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("simplerust_member"),
+                );
+                let root_main =
+                    !m_dst.join("src").join("main.rs").exists() && m_dst.join("main.rs").exists();
+                let root_lib =
+                    !m_dst.join("src").join("lib.rs").exists() && m_dst.join("lib.rs").exists();
+                let (m_toml, _name, m_ed) = generate_cargo_toml(
+                    Some(&m_manifest),
+                    &m_fallback,
+                    false,
+                    &m_src,
+                    &canonical_src,
+                    &m_dst,
+                    &canonical_dst,
+                    root_main,
+                    root_lib,
+                )?;
+                fmt_edition = m_ed;
+                fs::write(m_dst.join("Cargo.toml"), m_toml)
+                    .map_err(|e| format!("failed to write member Cargo.toml: {e}"))?;
+            } else if m_src.join("Cargo.toml").is_file() {
+                let mut copied_dirs = Vec::new();
+                copy_rust_crate_dir(
+                    &m_src,
+                    &m_dst,
+                    &m_src,
+                    &canonical_src,
+                    &m_dst,
+                    &canonical_dst,
+                    &mut copied_dirs,
+                )?;
+            } else {
+                return Err(format!(
+                    "workspace member '{}' has neither simplerust.toml nor Cargo.toml",
+                    member
+                ));
+            }
+        }
+    } else {
+        let mut visited_dirs = HashSet::new();
+        eject_walk(
+            src_dir,
+            src_dir,
+            dst_dir,
+            Some(&canonical_dst),
+            &mut visited_dirs,
+            &mut report,
+            &mut mappings,
+        )?;
+        let root_main =
+            !dst_dir.join("src").join("main.rs").exists() && dst_dir.join("main.rs").exists();
+        let root_lib =
+            !dst_dir.join("src").join("lib.rs").exists() && dst_dir.join("lib.rs").exists();
+        let (cargo_toml, _pkg_name, pkg_edition) = generate_cargo_toml(
+            manifest_src.as_deref(),
+            &fallback_name,
+            true,
+            src_dir,
+            &canonical_src,
+            dst_dir,
+            &canonical_dst,
+            root_main,
+            root_lib,
+        )?;
+        fmt_edition = pkg_edition;
+        fs::write(dst_dir.join("Cargo.toml"), cargo_toml)
+            .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
     }
-    fs::write(dst_dir.join("Cargo.toml"), cargo_toml)
-        .map_err(|e| format!("failed to write Cargo.toml: {e}"))?;
+
+    if emit_sourcemap && !mappings.is_empty() {
+        let sm_json = serialize_transpiled_sourcemap(&mappings);
+        fs::write(dst_dir.join(".simplerust-sourcemap.json"), sm_json)
+            .map_err(|e| format!("failed to write .simplerust-sourcemap.json: {e}"))?;
+    }
 
     let gitignore_dst = dst_dir.join(".gitignore");
     if !gitignore_dst.exists() {
@@ -977,7 +1866,7 @@ pub fn eject_project(
 
     if run_rustfmt && !report.files.is_empty() {
         if let Ok(output) = Command::new("rustfmt")
-            .arg(format!("--edition={pkg_edition}"))
+            .arg(format!("--edition={fmt_edition}"))
             .arg("--")
             .args(&report.files)
             .output()
@@ -1014,6 +1903,7 @@ fn eject_walk(
     canonical_dst: Option<&Path>,
     visited_dirs: &mut HashSet<PathBuf>,
     report: &mut EjectReport,
+    mappings: &mut Vec<TranspiledFile>,
 ) -> Result<(), String> {
     if let Ok(canon) = fs::canonicalize(current) {
         if !visited_dirs.insert(canon) {
@@ -1044,7 +1934,15 @@ fn eject_walk(
                     continue;
                 }
             }
-            eject_walk(root, &path, dst_root, canonical_dst, visited_dirs, report)?;
+            eject_walk(
+                root,
+                &path,
+                dst_root,
+                canonical_dst,
+                visited_dirs,
+                report,
+                mappings,
+            )?;
         } else {
             let file_name = path.file_name().and_then(|s| s.to_str());
             if matches!(file_name, Some("simplerust.toml" | ".gitignore")) {
@@ -1061,9 +1959,17 @@ fn eject_walk(
                 }
                 let src = fs::read_to_string(&path)
                     .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
-                let compiled = compile_source(&path.display().to_string(), &src)?;
+                let sr_name = path.display().to_string();
+                let sr_file = SourceFile::new(&sr_name, &src);
+                let compiled = compile_source(&sr_name, &src)?;
                 fs::write(&dst_path, &compiled.rust_code)
                     .map_err(|e| format!("failed to write '{}': {e}", dst_path.display()))?;
+                mappings.push(TranspiledFile {
+                    rs_path: dst_path.clone(),
+                    sr_name,
+                    sr_file,
+                    source_map: compiled.source_map,
+                });
                 report.transpiled += 1;
                 report.files.push(dst_path);
             } else {

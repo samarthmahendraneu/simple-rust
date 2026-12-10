@@ -1,6 +1,9 @@
 use std::collections::HashMap;
+use std::fs;
 use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
 
+use simplerust_ast::{ItemKind, Param, Pattern, PatternKind, Program, Stmt, StmtKind};
 use simplerust_diagnostics::{Diagnostic, Severity, SourceFile};
 use simplerust_format::format_source;
 use simplerust_lexer::lex;
@@ -14,7 +17,7 @@ const MAX_OPEN_DOCS: usize = 256;
 
 /// Minimal JSON value representation parsed using only the Rust standard library.
 #[derive(Debug, Clone, PartialEq)]
-enum JsonValue {
+pub(crate) enum JsonValue {
     Null,
     Bool(bool),
     Number(String),
@@ -24,28 +27,28 @@ enum JsonValue {
 }
 
 impl JsonValue {
-    fn as_str(&self) -> Option<&str> {
+    pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             JsonValue::Str(s) => Some(s.as_str()),
             _ => None,
         }
     }
 
-    fn as_array(&self) -> Option<&[JsonValue]> {
+    pub(crate) fn as_array(&self) -> Option<&[JsonValue]> {
         match self {
             JsonValue::Array(items) => Some(items.as_slice()),
             _ => None,
         }
     }
 
-    fn as_usize(&self) -> Option<usize> {
+    pub(crate) fn as_usize(&self) -> Option<usize> {
         match self {
             JsonValue::Number(raw) => raw.parse::<usize>().ok(),
             _ => None,
         }
     }
 
-    fn get(&self, key: &str) -> Option<&JsonValue> {
+    pub(crate) fn get(&self, key: &str) -> Option<&JsonValue> {
         match self {
             JsonValue::Object(entries) => {
                 entries.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v)
@@ -64,13 +67,13 @@ impl JsonValue {
     }
 }
 
-struct JsonParser<'a> {
+pub(crate) struct JsonParser<'a> {
     bytes: &'a [u8],
     pos: usize,
 }
 
 impl<'a> JsonParser<'a> {
-    fn parse(input: &'a str) -> Result<JsonValue, &'static str> {
+    pub(crate) fn parse(input: &'a str) -> Result<JsonValue, &'static str> {
         let mut parser = Self {
             bytes: input.as_bytes(),
             pos: 0,
@@ -295,6 +298,18 @@ impl<'a> JsonParser<'a> {
     }
 }
 
+#[derive(Debug, Clone)]
+struct SymbolEntry {
+    name: String,
+    kind: u8,
+    detail: String,
+    docs: String,
+    line: usize,
+    col: usize,
+    end_line: usize,
+    end_col: usize,
+}
+
 /// Runs the SimpleRust Language Server over stdin/stdout using LSP JSON-RPC 2.0.
 pub fn serve_stdio() -> io::Result<()> {
     serve_stdio_checked().map(|_| ())
@@ -336,7 +351,6 @@ fn handle_lsp_io_inner(reader: &mut dyn BufRead, writer: &mut dyn Write) -> io::
 
         let id = msg.get("id").and_then(JsonValue::as_raw_json_id);
         let Some(method) = msg.get("method").and_then(JsonValue::as_str) else {
-            // Ignore client responses carrying `result` or `error` without `method`.
             if msg.get("result").is_none() && msg.get("error").is_none() {
                 let req_id = id.as_deref().unwrap_or("null");
                 let err_resp = format!(
@@ -364,7 +378,7 @@ fn handle_lsp_io_inner(reader: &mut dyn BufRead, writer: &mut dyn Write) -> io::
                 if let Some(req_id) = id {
                     let version = env!("CARGO_PKG_VERSION");
                     let result = format!(
-                        r#"{{"capabilities":{{"textDocumentSync":{{"openClose":true,"change":1,"save":true}},"documentFormattingProvider":true}},"serverInfo":{{"name":"simplerust-lsp","version":"{version}"}}}}"#
+                        r#"{{"capabilities":{{"textDocumentSync":{{"openClose":true,"change":1,"save":true}},"documentFormattingProvider":true,"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"completionProvider":{{"triggerCharacters":[".",":"]}}}},"serverInfo":{{"name":"simplerust-lsp","version":"{version}"}}}}"#
                     );
                     let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
                     write_lsp_frame(writer, &resp)?;
@@ -457,6 +471,43 @@ fn handle_lsp_io_inner(reader: &mut dyn BufRead, writer: &mut dyn Write) -> io::
                     publish_empty_diagnostics(writer, uri)?;
                 }
             }
+            "textDocument/documentSymbol" => {
+                if let Some(req_id) = id {
+                    let uri = params
+                        .and_then(|p| p.get("textDocument"))
+                        .and_then(|td| td.get("uri"))
+                        .and_then(JsonValue::as_str)
+                        .unwrap_or("");
+                    let result = if let Some(src) = docs.get(uri) {
+                        format_document_symbols(&build_symbol_index(src))
+                    } else {
+                        "[]".to_string()
+                    };
+                    let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
+                    write_lsp_frame(writer, &resp)?;
+                }
+            }
+            "textDocument/hover" => {
+                if let Some(req_id) = id {
+                    let result = handle_hover(&docs, params);
+                    let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
+                    write_lsp_frame(writer, &resp)?;
+                }
+            }
+            "textDocument/definition" => {
+                if let Some(req_id) = id {
+                    let result = handle_definition(&docs, params);
+                    let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
+                    write_lsp_frame(writer, &resp)?;
+                }
+            }
+            "textDocument/completion" => {
+                if let Some(req_id) = id {
+                    let result = handle_completion(&docs, params);
+                    let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
+                    write_lsp_frame(writer, &resp)?;
+                }
+            }
             "textDocument/formatting" => {
                 if let Some(req_id) = id {
                     let uri = params
@@ -503,6 +554,541 @@ fn handle_lsp_io_inner(reader: &mut dyn BufRead, writer: &mut dyn Write) -> io::
         }
     }
     Ok(shutdown_requested)
+}
+
+fn build_symbol_index(src: &str) -> Vec<SymbolEntry> {
+    let Ok(tokens) = lex(src) else {
+        return Vec::new();
+    };
+    let Ok(program) = parse(&tokens) else {
+        return Vec::new();
+    };
+    collect_program_symbols(src, &program)
+}
+
+fn collect_program_symbols(src: &str, program: &Program) -> Vec<SymbolEntry> {
+    let mut syms = Vec::new();
+    for item in &program.items {
+        let docs = item.doc_comments.join("\n");
+        let (sl, sc) = byte_offset_to_utf16_pos(src, item.span.start);
+        let (el, ec) = byte_offset_to_utf16_pos(src, item.span.end);
+        match &item.kind {
+            ItemKind::Function(f) => {
+                syms.push(SymbolEntry {
+                    name: f.name.clone(),
+                    kind: 12, // Function
+                    detail: format!("function {}(...)", f.name),
+                    docs,
+                    line: sl,
+                    col: sc,
+                    end_line: el,
+                    end_col: ec,
+                });
+                collect_param_and_stmt_symbols(src, &f.params, &f.body, &mut syms);
+            }
+            ItemKind::Struct(s) => {
+                syms.push(SymbolEntry {
+                    name: s.name.clone(),
+                    kind: 23, // Struct
+                    detail: format!("struct {}", s.name),
+                    docs,
+                    line: sl,
+                    col: sc,
+                    end_line: el,
+                    end_col: ec,
+                });
+                for field in &s.fields {
+                    let (fl, fc) = byte_offset_to_utf16_pos(src, field.span.start);
+                    let (fel, fec) = byte_offset_to_utf16_pos(src, field.span.end);
+                    syms.push(SymbolEntry {
+                        name: field.name.clone(),
+                        kind: 8, // Field
+                        detail: format!("{}.{}", s.name, field.name),
+                        docs: field.doc_comments.join("\n"),
+                        line: fl,
+                        col: fc,
+                        end_line: fel,
+                        end_col: fec,
+                    });
+                }
+            }
+            ItemKind::Enum(e) => {
+                syms.push(SymbolEntry {
+                    name: e.name.clone(),
+                    kind: 10, // Enum
+                    detail: format!("enum {}", e.name),
+                    docs,
+                    line: sl,
+                    col: sc,
+                    end_line: el,
+                    end_col: ec,
+                });
+                for var in &e.variants {
+                    let (vl, vc) = byte_offset_to_utf16_pos(src, var.span.start);
+                    let (vel, vec) = byte_offset_to_utf16_pos(src, var.span.end);
+                    syms.push(SymbolEntry {
+                        name: var.name.clone(),
+                        kind: 22, // EnumMember
+                        detail: format!("{}.{}", e.name, var.name),
+                        docs: var.doc_comments.join("\n"),
+                        line: vl,
+                        col: vc,
+                        end_line: vel,
+                        end_col: vec,
+                    });
+                }
+            }
+            ItemKind::Trait(t) => {
+                syms.push(SymbolEntry {
+                    name: t.name.clone(),
+                    kind: 11, // Interface
+                    detail: format!("trait {}", t.name),
+                    docs,
+                    line: sl,
+                    col: sc,
+                    end_line: el,
+                    end_col: ec,
+                });
+                for m in &t.methods {
+                    let (ml, mc) = byte_offset_to_utf16_pos(src, m.span.start);
+                    let (mel, mec) = byte_offset_to_utf16_pos(src, m.span.end);
+                    syms.push(SymbolEntry {
+                        name: m.name.clone(),
+                        kind: 6, // Method
+                        detail: format!("{}.{}()", t.name, m.name),
+                        docs: m.doc_comments.join("\n"),
+                        line: ml,
+                        col: mc,
+                        end_line: mel,
+                        end_col: mec,
+                    });
+                }
+            }
+            ItemKind::Impl(im) => {
+                for m_item in &im.methods {
+                    if let ItemKind::Function(f) = &m_item.kind {
+                        let (ml, mc) = byte_offset_to_utf16_pos(src, f.span.start);
+                        let (mel, mec) = byte_offset_to_utf16_pos(src, f.span.end);
+                        syms.push(SymbolEntry {
+                            name: f.name.clone(),
+                            kind: 6, // Method
+                            detail: format!("method {}(...)", f.name),
+                            docs: m_item.doc_comments.join("\n"),
+                            line: ml,
+                            col: mc,
+                            end_line: mel,
+                            end_col: mec,
+                        });
+                        collect_param_and_stmt_symbols(src, &f.params, &f.body, &mut syms);
+                    }
+                }
+            }
+            ItemKind::Const(c) => {
+                syms.push(SymbolEntry {
+                    name: c.name.clone(),
+                    kind: 14, // Constant
+                    detail: format!("const {}", c.name),
+                    docs,
+                    line: sl,
+                    col: sc,
+                    end_line: el,
+                    end_col: ec,
+                });
+            }
+            ItemKind::Static(s) => {
+                syms.push(SymbolEntry {
+                    name: s.name.clone(),
+                    kind: 13, // Variable
+                    detail: format!("static {}", s.name),
+                    docs,
+                    line: sl,
+                    col: sc,
+                    end_line: el,
+                    end_col: ec,
+                });
+            }
+            ItemKind::Module(m) => {
+                syms.push(SymbolEntry {
+                    name: m.name.clone(),
+                    kind: 2, // Module
+                    detail: format!("module {}", m.name),
+                    docs,
+                    line: sl,
+                    col: sc,
+                    end_line: el,
+                    end_col: ec,
+                });
+            }
+            ItemKind::Import(_) | ItemKind::ExternBlock(_) | ItemKind::RawRust(_) => {}
+        }
+    }
+    syms
+}
+
+fn collect_param_and_stmt_symbols(
+    src: &str,
+    params: &[Param],
+    body: &[Stmt],
+    syms: &mut Vec<SymbolEntry>,
+) {
+    for p in params {
+        if let Param::Typed { name, span, .. } = p {
+            let (sl, sc) = byte_offset_to_utf16_pos(src, span.start);
+            let (el, ec) = byte_offset_to_utf16_pos(src, span.end);
+            syms.push(SymbolEntry {
+                name: name.clone(),
+                kind: 13,
+                detail: format!("parameter {name}"),
+                docs: String::new(),
+                line: sl,
+                col: sc,
+                end_line: el,
+                end_col: ec,
+            });
+        }
+    }
+    for stmt in body {
+        match &stmt.kind {
+            StmtKind::Let { pattern, .. } | StmtKind::LetElse { pattern, .. } => {
+                collect_pattern_vars(src, pattern, syms);
+            }
+            StmtKind::If {
+                branches,
+                else_branch,
+            } => {
+                for (_, b) in branches {
+                    collect_param_and_stmt_symbols(src, &[], b, syms);
+                }
+                if let Some(eb) = else_branch {
+                    collect_param_and_stmt_symbols(src, &[], eb, syms);
+                }
+            }
+            StmtKind::IfLet {
+                pattern,
+                body,
+                else_branch,
+                ..
+            } => {
+                collect_pattern_vars(src, pattern, syms);
+                collect_param_and_stmt_symbols(src, &[], body, syms);
+                if let Some(eb) = else_branch {
+                    collect_param_and_stmt_symbols(src, &[], eb, syms);
+                }
+            }
+            StmtKind::WhileLet { pattern, body, .. } | StmtKind::For { pattern, body, .. } => {
+                collect_pattern_vars(src, pattern, syms);
+                collect_param_and_stmt_symbols(src, &[], body, syms);
+            }
+            StmtKind::While { body, .. } | StmtKind::Loop { body } | StmtKind::Unsafe { body } => {
+                collect_param_and_stmt_symbols(src, &[], body, syms);
+            }
+            StmtKind::Match { arms, .. } => {
+                for arm in arms {
+                    collect_pattern_vars(src, &arm.pattern, syms);
+                    collect_param_and_stmt_symbols(src, &[], &arm.body, syms);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn collect_pattern_vars(src: &str, pat: &Pattern, syms: &mut Vec<SymbolEntry>) {
+    let (sl, sc) = byte_offset_to_utf16_pos(src, pat.span.start);
+    let (el, ec) = byte_offset_to_utf16_pos(src, pat.span.end);
+    match &pat.kind {
+        PatternKind::Ident { name, .. } => {
+            syms.push(SymbolEntry {
+                name: name.clone(),
+                kind: 13,
+                detail: format!("let {name}"),
+                docs: String::new(),
+                line: sl,
+                col: sc,
+                end_line: el,
+                end_col: ec,
+            });
+        }
+        PatternKind::Tuple(items) | PatternKind::Or(items) => {
+            for p in items {
+                collect_pattern_vars(src, p, syms);
+            }
+        }
+        PatternKind::Variant { args, .. } => {
+            for p in args {
+                collect_pattern_vars(src, p, syms);
+            }
+        }
+        PatternKind::Struct { fields, .. } => {
+            for (name, sub) in fields {
+                match sub {
+                    Some(p) => collect_pattern_vars(src, p, syms),
+                    None => syms.push(SymbolEntry {
+                        name: name.clone(),
+                        kind: 13,
+                        detail: format!("let {name}"),
+                        docs: String::new(),
+                        line: sl,
+                        col: sc,
+                        end_line: el,
+                        end_col: ec,
+                    }),
+                }
+            }
+        }
+        PatternKind::Wildcard | PatternKind::Literal(_) => {}
+    }
+}
+
+fn format_document_symbols(syms: &[SymbolEntry]) -> String {
+    let top: Vec<String> = syms
+        .iter()
+        .filter(|s| matches!(s.kind, 2 | 6 | 10 | 11 | 12 | 14 | 23))
+        .map(|s| {
+            format!(
+                r#"{{"name":"{}","detail":"{}","kind":{},"range":{{"start":{{"line":{},"character":{}}},"end":{{"line":{},"character":{}}}}},"selectionRange":{{"start":{{"line":{},"character":{}}},"end":{{"line":{},"character":{}}}}}}}"#,
+                json_escape(&s.name),
+                json_escape(&s.detail),
+                s.kind,
+                s.line,
+                s.col,
+                s.end_line,
+                s.end_col,
+                s.line,
+                s.col,
+                s.line,
+                s.col + s.name.encode_utf16().count()
+            )
+        })
+        .collect();
+    format!("[{}]", top.join(","))
+}
+
+fn extract_uri_and_pos(params: Option<&JsonValue>) -> Option<(&str, usize, usize)> {
+    let p = params?;
+    let uri = p.get("textDocument")?.get("uri")?.as_str()?;
+    let pos = p.get("position")?;
+    let line = pos.get("line")?.as_usize()?;
+    let ch = pos.get("character")?.as_usize()?;
+    Some((uri, line, ch))
+}
+
+fn word_at_utf16_pos(src: &str, line: usize, character: usize) -> Option<String> {
+    let byte = utf16_pos_to_byte(src, line, character)?;
+    let bytes = src.as_bytes();
+    let mut start = byte.min(bytes.len());
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    let mut end = byte.min(bytes.len());
+    while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+        end += 1;
+    }
+    if start < end {
+        Some(src[start..end].to_string())
+    } else {
+        None
+    }
+}
+
+fn handle_hover(docs: &HashMap<String, String>, params: Option<&JsonValue>) -> String {
+    let Some((uri, line, ch)) = extract_uri_and_pos(params) else {
+        return "null".to_string();
+    };
+    let Some(src) = docs.get(uri) else {
+        return "null".to_string();
+    };
+    let Some(word) = word_at_utf16_pos(src, line, ch) else {
+        return "null".to_string();
+    };
+    let syms = build_symbol_index(src);
+    if let Some(sym) = syms.iter().find(|s| s.name == word) {
+        let mut md = format!("```simplerust\n{}\n```", sym.detail);
+        if !sym.docs.is_empty() {
+            md.push_str("\n\n");
+            md.push_str(&sym.docs);
+        }
+        return format!(
+            r#"{{"contents":{{"kind":"markdown","value":"{}"}}}}"#,
+            json_escape(&md)
+        );
+    }
+    if let Some(doc) = builtin_keyword_hover(&word) {
+        return format!(
+            r#"{{"contents":{{"kind":"markdown","value":"{}"}}}}"#,
+            json_escape(doc)
+        );
+    }
+    "null".to_string()
+}
+
+fn builtin_keyword_hover(word: &str) -> Option<&'static str> {
+    match word {
+        "borrow" => Some("`borrow T` lowers to Rust `&T` (shared reference, zero copy/clone)."),
+        "mutable" => Some("`mutable` lowers to Rust `mut`."),
+        "lifetime" => Some("`lifetime a` lowers to Rust lifetime `'a`."),
+        "function" => Some("`function` lowers to Rust `fn`."),
+        "where" => {
+            Some("`where` introduces explicit trait/lifetime bounds identically to Rust `where`.")
+        }
+        "rust" => {
+            Some("`rust:` raw block passes indented Rust syntax verbatim to the output `.rs` file.")
+        }
+        "Vector" => Some("`Vector[T]` lowers to Rust `Vec<T>`."),
+        "HashMap" => Some("`HashMap[K, V]` lowers to `std::collections::HashMap<K, V>`."),
+        _ => None,
+    }
+}
+
+fn handle_definition(docs: &HashMap<String, String>, params: Option<&JsonValue>) -> String {
+    let Some((uri, line, ch)) = extract_uri_and_pos(params) else {
+        return "null".to_string();
+    };
+    let Some(src) = docs.get(uri) else {
+        return "null".to_string();
+    };
+    let Some(word) = word_at_utf16_pos(src, line, ch) else {
+        return "null".to_string();
+    };
+
+    let syms = build_symbol_index(src);
+    if let Some(sym) = syms.iter().find(|s| s.kind != 2 && s.name == word) {
+        return format!(
+            r#"{{"uri":"{}","range":{{"start":{{"line":{},"character":{}}},"end":{{"line":{},"character":{}}}}}}}"#,
+            json_escape(uri),
+            sym.line,
+            sym.col,
+            sym.end_line,
+            sym.end_col
+        );
+    }
+
+    // Search sibling `.sr` module files if `uri` is a `file://` path.
+    if let Some(file_path) = uri_to_path(uri) {
+        if let Some(parent) = file_path.parent() {
+            if syms.iter().any(|s| s.kind == 2 && s.name == word) {
+                for cand in [
+                    parent.join(format!("{word}.sr")),
+                    parent.join(&word).join("mod.sr"),
+                ] {
+                    if cand.is_file() {
+                        let target_uri = path_to_uri(&cand);
+                        return format!(
+                            r#"{{"uri":"{}","range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":0}}}}}}"#,
+                            json_escape(&target_uri)
+                        );
+                    }
+                }
+            }
+            for sym in syms.iter().filter(|s| s.kind == 2) {
+                for cand in [
+                    parent.join(format!("{}.sr", sym.name)),
+                    parent.join(&sym.name).join("mod.sr"),
+                ] {
+                    if let Ok(mod_src) = fs::read_to_string(&cand) {
+                        let mod_syms = build_symbol_index(&mod_src);
+                        if let Some(found) = mod_syms.iter().find(|s| s.name == word) {
+                            let target_uri = path_to_uri(&cand);
+                            return format!(
+                                r#"{{"uri":"{}","range":{{"start":{{"line":{},"character":{}}},"end":{{"line":{},"character":{}}}}}}}"#,
+                                json_escape(&target_uri),
+                                found.line,
+                                found.col,
+                                found.end_line,
+                                found.end_col
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some(sym) = syms.iter().find(|s| s.name == word) {
+        return format!(
+            r#"{{"uri":"{}","range":{{"start":{{"line":{},"character":{}}},"end":{{"line":{},"character":{}}}}}}}"#,
+            json_escape(uri),
+            sym.line,
+            sym.col,
+            sym.end_line,
+            sym.end_col
+        );
+    }
+
+    "null".to_string()
+}
+
+fn handle_completion(docs: &HashMap<String, String>, params: Option<&JsonValue>) -> String {
+    let uri = params
+        .and_then(|p| p.get("textDocument"))
+        .and_then(|td| td.get("uri"))
+        .and_then(JsonValue::as_str)
+        .unwrap_or("");
+    let mut items = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Some(src) = docs.get(uri) {
+        for sym in build_symbol_index(src) {
+            if seen.insert(sym.name.clone()) {
+                let comp_kind = match sym.kind {
+                    12 | 6 => 3, // Function/Method
+                    23 => 22,    // Struct
+                    10 => 13,    // Enum
+                    11 => 8,     // Trait/Interface
+                    _ => 6,      // Variable/Const
+                };
+                items.push(format!(
+                    r#"{{"label":"{}","kind":{comp_kind},"detail":"{}"}}"#,
+                    json_escape(&sym.name),
+                    json_escape(&sym.detail)
+                ));
+            }
+        }
+    }
+    for kw in [
+        "function",
+        "public",
+        "let",
+        "mutable",
+        "borrow",
+        "lifetime",
+        "struct",
+        "enum",
+        "trait",
+        "implement",
+        "where",
+        "const",
+        "static",
+        "if",
+        "elif",
+        "else",
+        "while",
+        "for",
+        "match",
+        "case",
+        "try",
+        "async",
+        "await",
+        "unsafe",
+        "rust",
+        "Vector",
+        "HashMap",
+        "Option",
+        "Result",
+    ] {
+        if seen.insert(kw.to_string()) {
+            items.push(format!(r#"{{"label":"{kw}","kind":14}}"#));
+        }
+    }
+    format!("[{}]", items.join(","))
+}
+
+fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    uri.strip_prefix("file://").map(PathBuf::from)
+}
+
+fn path_to_uri(path: &Path) -> String {
+    format!("file://{}", path.display())
 }
 
 fn document_end_utf16(src: &str) -> (usize, usize) {
@@ -741,7 +1327,7 @@ pub fn write_lsp_frame(writer: &mut dyn Write, body: &str) -> io::Result<()> {
     writer.flush()
 }
 
-fn json_escape(s: &str) -> String {
+pub(crate) fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
         match ch {
