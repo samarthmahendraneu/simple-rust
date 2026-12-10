@@ -1,0 +1,23 @@
+# Enterprise Stage 2/3 Template: Continuous Zero-Lock-In Ejection Verification
+# Proves on every PR that your `.sr` service ejects and passes `cargo test` as pure Rust.
+name: SimpleRust Zero-Lock-In Ejection Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  eject-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Install simplerust CLI
+        run: cargo install --git https://github.com/samarthmahendraneu/simple-rust simplerust-cli
+      - name: Eject SimpleRust project and run pure-Rust cargo test
+        run: |
+          simplerust eject . -o /tmp/ejected-rust
+          cargo test --manifest-path /tmp/ejected-rust/Cargo.toml

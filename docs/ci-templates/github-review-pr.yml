@@ -1,0 +1,27 @@
+# Enterprise Stage 1 Template: Non-Invasive Rust -> SimpleRust PR Review
+# Place in `.github/workflows/simplerust-review.yml` inside any existing Rust repository.
+name: SimpleRust PR Review View
+
+on:
+  pull_request:
+    paths:
+      - '**/*.rs'
+
+jobs:
+  simplerust-pr-review:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install simplerust CLI
+        run: cargo install --git https://github.com/samarthmahendraneu/simple-rust simplerust-cli
+      - name: Render readable SimpleRust PR summary & SARIF report
+        run: |
+          simplerust review --git "origin/${{ github.base_ref }}...HEAD" --format markdown >> "$GITHUB_STEP_SUMMARY"
+          simplerust review --git "origin/${{ github.base_ref }}...HEAD" --format sarif > simplerust-review.sarif
+      - uses: actions/upload-artifact@v4
+        with:
+          name: simplerust-review-sarif
+          path: simplerust-review.sarif

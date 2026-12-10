@@ -99,5 +99,5 @@ Eliminate vendor/syntax lock-in and guarantee 100% compatibility with upstream R
 - **v0.9.0 — Scale Verification & Security Hardening *(Complete)***
   - [x] Continuous LibFuzzer targets (`tests/fuzz/`), 10,000-input in-workspace fuzzing + security boundary audit (`SECURITY.md`), and fresh `fib(35)` release benchmark (`BENCHMARKS.md`)
   - [x] 25-program standalone Rust round-trip corpus (`tests/corpus/`) achieving **25/25 (100.0%)** `rs -> sr -> rs` behavioral parity (exceeding `>= 98%` exit criterion)
-- **v1.0.0 — Long-Term Stability & Enterprise GA**
-  - [ ] Frozen `.sr` grammar compatibility guarantee, signed release artifacts (`x86_64`/`aarch64` macOS, Linux, Windows), and enterprise CI templates
+- **v1.0.0 — Long-Term Stability & Enterprise GA *(Complete)***
+  - [x] Frozen `.sr` grammar compatibility guarantee ([docs/STABILITY.md](docs/STABILITY.md), [ADR-010](docs/decisions/ADR-010-v1-stability-and-compatibility-guarantee.md)), multi-OS release packaging workflows (`.github/workflows/release.yml`, `scripts/package-release.sh` with SHA-256 checksums for Linux/macOS/Windows), and enterprise CI templates ([docs/ci-templates/](docs/ci-templates/))

@@ -1,6 +1,6 @@
-# SimpleRust Language Specification (v0.3.0)
+# SimpleRust Language Specification (v1.0.0)
 
-This specification defines the currently implemented syntax and exact Rust lowering rules for SimpleRust. Every construct has a deterministic, zero-overhead Rust representation.
+This specification defines the v1.0.0 GA syntax and exact Rust lowering rules for SimpleRust (covered by [docs/STABILITY.md](docs/STABILITY.md)). Every construct has a deterministic, zero-overhead Rust representation.
 
 ## 1. Lexical Structure & Indentation
 

@@ -22,16 +22,16 @@
 
   <main class="container">
     <section class="hero" style="border-top:none;">
-      <span class="badge">v0.4.0 · Zero External Dependencies · #![forbid(unsafe_code)]</span>
+      <span class="badge">v1.0.0 GA · Zero External Dependencies · #![forbid(unsafe_code)]</span>
       <h1>Rust's power.<br />Python's readability.</h1>
       <p class="lead">
         SimpleRust (<code>.sr</code>) is an indentation-based frontend for Rust that lowers cleanly to standard Rust source code—reusing <code>rustc</code> and Cargo for borrow checking, lifetimes, LLVM optimization, and zero-overhead native binaries.
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#examples">Explore Syntax</a>
-        <a class="btn btn-secondary" href="https://github.com/samarthmahendraneu/simple-rust/blob/main/ROADMAP.md">Enterprise Roadmap</a>
+        <a class="btn btn-secondary" href="https://github.com/samarthmahendraneu/simple-rust/blob/main/docs/STABILITY.md">1.0 Stability Guarantee</a>
         <a class="btn btn-secondary" href="https://github.com/samarthmahendraneu/simple-rust/blob/main/docs/ENTERPRISE_ADOPTION.md">Adoption Guide</a>
-        <a class="btn btn-secondary" href="https://github.com/samarthmahendraneu/simple-rust/releases">Releases (v0.4.0)</a>
+        <a class="btn btn-secondary" href="https://github.com/samarthmahendraneu/simple-rust/releases">Releases (v1.0.0)</a>
       </div>
     </section>
 
@@ -42,16 +42,16 @@
           <div class="metric-label">External Crate Dependencies (std-only compiler)</div>
         </div>
         <div class="card">
-          <div class="metric-val">26.92 ms</div>
-          <div class="metric-label">fib(35) Median Runtime vs 26.60 ms rustc -O</div>
+          <div class="metric-val">441,744 B</div>
+          <div class="metric-label">Identical Binary Size vs rustc -O (28.44 ms vs 27.33 ms median)</div>
         </div>
         <div class="card">
-          <div class="metric-val">16 / 16</div>
-          <div class="metric-label">Conformance Fixtures Passing + 11 Differential Pairs</div>
+          <div class="metric-val">25 / 25</div>
+          <div class="metric-label">Round-Trip Corpus Parity + 18 Conformance &amp; 13 Differential Pairs</div>
         </div>
         <div class="card">
           <div class="metric-val">19 / 19</div>
-          <div class="metric-label">Rust Feature Areas Supported or Partial (15 Full, 4 Partial)</div>
+          <div class="metric-label">Rust Feature Areas Supported (100% Full Coverage)</div>
         </div>
       </div>
     </section>
@@ -108,10 +108,10 @@
           <tr><th>Metric (Recursive <code>fib(35)</code>)</th><th>SimpleRust</th><th>Reference Rust</th><th>Delta</th></tr>
         </thead>
         <tbody>
-          <tr><td>Release Compile Time</td><td>107.62 ms</td><td>87.72 ms</td><td>+19.90 ms</td></tr>
-          <tr><td>Runtime Median (5 runs)</td><td>26.92 ms</td><td>26.60 ms</td><td>+0.32 ms (parity)</td></tr>
-          <tr><td>Runtime Mean (5 runs)</td><td>52.18 ms</td><td>52.99 ms</td><td>-0.81 ms (parity)</td></tr>
-          <tr><td>Binary Size</td><td>441,808 bytes</td><td>441,760 bytes</td><td>+48 bytes</td></tr>
+          <tr><td>Release Compile Time</td><td>106.66 ms</td><td>86.04 ms</td><td>+20.62 ms</td></tr>
+          <tr><td>Runtime Median (5 runs)</td><td>28.44 ms</td><td>27.33 ms</td><td>+1.11 ms (parity)</td></tr>
+          <tr><td>Runtime Mean (5 runs)</td><td>60.43 ms</td><td>61.11 ms</td><td>-0.68 ms (parity)</td></tr>
+          <tr><td>Binary Size</td><td>441,744 bytes</td><td>441,744 bytes</td><td>0 bytes (identical)</td></tr>
         </tbody>
       </table>
     </section>
@@ -119,13 +119,14 @@
     <section id="cli">
       <h2>CLI &amp; Developer Tooling</h2>
       <pre>cargo run -p simplerust-cli -- run examples/ownership_borrow.sr
+cargo run -p simplerust-cli -- build app.sr --debug-map app.sourcemap.json
+cargo run -p simplerust-cli -- bp app.sourcemap.json app.sr:12
 cargo run -p simplerust-cli -- check examples/structs_and_control_flow.sr
 cargo run -p simplerust-cli -- test tests/fixtures/unit_tests.sr
 cargo run -p simplerust-cli -- format --check examples/hello.sr
-cargo run -p simplerust-cli -- review old.rs new.rs
+cargo run -p simplerust-cli -- review --git HEAD --format sarif
 cargo run -p simplerust-cli -- eject my_sr_app -o my_rust_app
-cargo run -p simplerust-cli -- convert tests/fixtures/roundtrip_structs_match.rs
-cargo run -p simplerust-cli -- lsp   # JSON-RPC 2.0 over stdio</pre>
+cargo run -p simplerust-cli -- lsp   # JSON-RPC 2.0: hover, signatureHelp, references, rename, codeAction</pre>
     </section>
   </main>
 

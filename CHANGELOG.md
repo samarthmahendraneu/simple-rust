@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.0 (2026-12-09) — General Availability & Enterprise Stability Guarantee
+- **1.x Language & CLI Stability Guarantee ([docs/STABILITY.md](docs/STABILITY.md), [ADR-010](docs/decisions/ADR-010-v1-stability-and-compatibility-guarantee.md)):** Froze the `.sr` syntax, semantics, CLI flags, `SourceMap` v2 schema, and zero-dependency compiler architecture under strict 1.x backwards-compatibility commitments.
+- **Multi-OS CI & Release Packaging ([.github/workflows/ci.yml](.github/workflows/ci.yml), [.github/workflows/release.yml](.github/workflows/release.yml), [scripts/package-release.sh](scripts/package-release.sh)):** Added Ubuntu/macOS/Windows CI verification and automated `v*` tag release bundling with SHA-256 checksums across Linux (`x86_64`), macOS (`x86_64`, `aarch64`), and Windows (`x86_64`).
+- **Enterprise GitHub Actions Templates ([docs/ci-templates/](docs/ci-templates/)):** Added turnkey workflows for `Rust -> SimpleRust` SARIF/Markdown PR code review (`github-review-pr.yml`) and continuous `SimpleRust -> Rust` zero-lock-in ejection gating (`github-eject-gate.yml`).
+- **Documentation & Version Bump (`1.0.0`):** Updated workspace crate versions, `vscode-simplerust`, `README.md`, `ROADMAP.md`, `PROJECT_STATE.md`, and GitHub Pages site (`docs/index.html`) to `v1.0.0`.
+
 ## 0.9.0 (2026-12-09) — Scale Verification, 10,000-Input Fuzzing, 25-Program Round-Trip Corpus & Security Audit
 - **10,000-Input Multi-Crate Fuzzing & LibFuzzer Targets (`tests/fuzz/`, `adversarial.rs`):** Expanded deterministic fuzzing to 10,000 inputs across `lex`, `parse`, `generate`, `format_source`, `convert_rust_to_simplerust`, and LSP framing with zero panics, added standalone `cargo-fuzz` targets (`fuzz_lexer`, `fuzz_parser`, `fuzz_codegen`, `fuzz_reverse`, `fuzz_lsp`), and added explicit security boundary tests.
 - **25-Program Behavioral Round-Trip Corpus (`tests/corpus/`):** Added 25 runnable standalone Rust programs spanning all core & Tier-0 language features, achieving **25/25 (100.0%)** `orig.rs -> .sr -> .rs` behavioral parity under `rustc`; added native unit-struct `struct Name: pass` lowering, match-guard `<`/`>` splitting, and `move ||` closure conversion fixes discovered by the corpus.

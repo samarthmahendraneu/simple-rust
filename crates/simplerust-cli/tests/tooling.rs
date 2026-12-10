@@ -386,7 +386,7 @@ fn editor_bundles_and_grammars_are_valid_and_synced() {
     ))
     .expect("jetbrains Comments.tmPreferences");
 
-    assert!(vscode_pkg.contains("\"version\": \"0.9.0\""));
+    assert!(vscode_pkg.contains("\"version\": \"1.0.0\""));
     for tm in [&vscode_tm, &jb_tm] {
         assert!(tm.contains("\"scopeName\": \"source.simplerust\""));
         assert!(tm.contains("variable.language.self.simplerust"));

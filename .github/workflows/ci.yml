@@ -2,17 +2,30 @@ name: SimpleRust CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'v*']
   pull_request:
     branches: [main]
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - name: Run SimpleRust verification suite
+        shell: bash
         run: bash scripts/verify.sh
+
+  online-ecosystem:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Verify online crates.io workspace (serde + serde_json)
+        run: bash scripts/verify-online-ecosystem.sh

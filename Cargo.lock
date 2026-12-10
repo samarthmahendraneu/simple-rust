@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "simplerust-ast"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "simplerust-diagnostics",
 ]
 
 [[package]]
 name = "simplerust-cli"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "simplerust-ast",
  "simplerust-codegen",
@@ -24,7 +24,7 @@ dependencies = [
 
 [[package]]
 name = "simplerust-codegen"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "simplerust-ast",
  "simplerust-diagnostics",
@@ -34,11 +34,11 @@ dependencies = [
 
 [[package]]
 name = "simplerust-diagnostics"
-version = "0.9.0"
+version = "1.0.0"
 
 [[package]]
 name = "simplerust-format"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "simplerust-diagnostics",
  "simplerust-lexer",
@@ -47,14 +47,14 @@ dependencies = [
 
 [[package]]
 name = "simplerust-lexer"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "simplerust-diagnostics",
 ]
 
 [[package]]
 name = "simplerust-parser"
-version = "0.9.0"
+version = "1.0.0"
 dependencies = [
  "simplerust-ast",
  "simplerust-diagnostics",
@@ -63,4 +63,4 @@ dependencies = [
 
 [[package]]
 name = "simplerust-reverse"
-version = "0.9.0"
+version = "1.0.0"

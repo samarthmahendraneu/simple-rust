@@ -1,6 +1,6 @@
-# SimpleRust Grammar (EBNF, v0.6.0)
+# SimpleRust Grammar (EBNF, v1.0.0)
 
-This document defines the exact grammar accepted by `simplerust-parser` in v0.6.0.
+This document defines the exact grammar accepted by `simplerust-parser` in v1.0.0 (frozen under [docs/STABILITY.md](docs/STABILITY.md)).
 
 ```ebnf
 Program         ::= ((DocComment | Comment | Attribute)* Item | NEWLINE)* EOF ;
