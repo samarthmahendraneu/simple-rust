@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use simplerust_cli::{
-    benchmark_pair, build_cargo_project_with_opts, build_file, check_file, convert_file,
-    eject_project_with_opts, format_file, lsp, migrate_dir, new_project, review_files,
-    review_git_with_format, roundtrip_check_file, run_file, symbolize_text, test_file,
-    transpile_file_with_sourcemap,
+    benchmark_pair, build_cargo_project_with_opts, build_file, build_file_with_debug_map,
+    check_file, convert_file, eject_project_with_opts, format_file, lsp, migrate_dir, new_project,
+    resolve_sr_breakpoint, review_files, review_git_with_format, roundtrip_check_file, run_file,
+    symbolize_text, test_file, transpile_file_with_sourcemap,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -25,7 +25,9 @@ COMMANDS:
     transpile <file.sr> [-o <out.rs>] [--emit-sourcemap <map.json>]
                                                  Lower SimpleRust to Rust source
     check <file.sr>                              Type-check and borrow-check via rustc
-    build <file.sr> [-o <out>] [--release]       Build native executable
+    build <file.sr> [-o <out>] [--release] [--debug-map <map.json>]
+                                                 Build native executable (with optional DWARF + sourcemap)
+    bp <sourcemap.json> <file.sr>:<line>         Resolve .sr line to Rust/LLDB breakpoint
     run <file.sr> [--release] [-- <args>...]     Build and run executable
     test <file.sr>                               Compile and run @test functions
     cargo-build [dir] [--release] [--online]     Generate Cargo workspace/package and build
@@ -133,6 +135,7 @@ fn main() -> ExitCode {
             let input = Path::new(&args[1]);
             let mut out: Option<PathBuf> = None;
             let mut release = false;
+            let mut debug_map: Option<PathBuf> = None;
             let mut i = 2;
             while i < args.len() {
                 match args[i].as_str() {
@@ -142,6 +145,14 @@ fn main() -> ExitCode {
                     }
                     "-o" => {
                         eprintln!("error: missing output path after '-o'");
+                        return ExitCode::FAILURE;
+                    }
+                    "--debug-map" if i + 1 < args.len() => {
+                        debug_map = Some(PathBuf::from(&args[i + 1]));
+                        i += 2;
+                    }
+                    "--debug-map" => {
+                        eprintln!("error: missing sourcemap path after '--debug-map'");
                         return ExitCode::FAILURE;
                     }
                     "--release" => {
@@ -155,13 +166,51 @@ fn main() -> ExitCode {
                 }
             }
             let out_bin = out.unwrap_or_else(|| default_bin_path(input));
-            match build_file(input, &out_bin, release) {
+            let res = if let Some(ref map_path) = debug_map {
+                let rs_out = out_bin.with_extension("rs");
+                build_file_with_debug_map(input, &out_bin, release, &rs_out, map_path)
+            } else {
+                build_file(input, &out_bin, release)
+            };
+            match res {
                 Ok(()) => {
                     println!("built: {}", out_bin.display());
                     ExitCode::SUCCESS
                 }
                 Err(err) => {
                     eprintln!("{err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        "bp" => {
+            if args.len() != 3 {
+                eprintln!("error: usage: simplerust bp <sourcemap.json> <file.sr>:<line>");
+                return ExitCode::FAILURE;
+            }
+            let Some((sr_file, line_s)) = args[2].rsplit_once(':') else {
+                eprintln!("error: breakpoint target must be <file.sr>:<line>");
+                return ExitCode::FAILURE;
+            };
+            let Ok(sr_line) = line_s.parse::<usize>() else {
+                eprintln!("error: invalid line number '{line_s}'");
+                return ExitCode::FAILURE;
+            };
+            let sm_json = match fs::read_to_string(&args[1]) {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("error: failed to read '{}': {err}", args[1]);
+                    return ExitCode::FAILURE;
+                }
+            };
+            match resolve_sr_breakpoint(&sm_json, sr_file, sr_line) {
+                Ok((rs_file, rs_line)) => {
+                    println!("{rs_file}:{rs_line}");
+                    println!("breakpoint set --file {rs_file} --line {rs_line}");
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("error: {err}");
                     ExitCode::FAILURE
                 }
             }

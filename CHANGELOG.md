@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0 (2026-12-09) — SourceMap v2, Column Remapping & Source-Mapped Debugging
+- **Column-Accurate `SourceMap` v2 (`simplerust-codegen`):** Added `ColumnMapping` segment tracking (`lookup_rust_line_col`) and bumped `SourceMap::to_json` to schema `"version":2` (`rs_line`, `rs_col`, `rs_end_col`, `sr_line`, `sr_col`) with full `v1` backward compatibility.
+- **DWARF Debug Builds & Breakpoint Resolution (`simplerust-cli`):** Added `simplerust build --debug-map <map.json>` (`rustc -g` + `.sourcemap.json`), `simplerust bp <map.json> <file.sr>:<line>`, and LLDB helper [tooling/debug/simplerust_lldb.py](tooling/debug/simplerust_lldb.py).
+
 ## 0.7.0 (2026-12-09) — Rich Semantic LSP (`signatureHelp`, `references`, `rename`, `codeAction`)
 - **Semantic LSP Endpoints (`crates/simplerust-cli/src/lsp.rs`):** Added AST-backed formatted type/parameter signatures, `textDocument/signatureHelp` (active parameter tracking), `textDocument/references` (current + sibling `.sr` modules), `textDocument/rename` (with `-32602` keyword/identifier validation), and `textDocument/codeAction`.
 - **Type & Borrow Checking on `didSave`:** `textDocument/didSave` now invokes `check_file` for saved `.sr` files on disk and publishes source-mapped `rustc` diagnostics directly to IDE clients.

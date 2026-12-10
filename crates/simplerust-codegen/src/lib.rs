@@ -4,10 +4,20 @@ use std::collections::HashSet;
 use simplerust_ast::*;
 use simplerust_diagnostics::{SourceFile, Span};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColumnMapping {
+    pub rs_line: usize,
+    pub rs_col: usize,
+    pub rs_end_col: usize,
+    pub sr_span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SourceMap {
     /// 0-indexed vector where index `line - 1` stores the originating SimpleRust Span.
     line_spans: Vec<Span>,
+    /// Column-range segments for generated Rust lines (used for SourceMap v2 precision).
+    col_mappings: Vec<ColumnMapping>,
 }
 
 impl SourceMap {
@@ -19,23 +29,49 @@ impl SourceMap {
         self.line_spans.get(line - 1).copied()
     }
 
+    /// Looks up the narrowest originating SimpleRust span for a 1-based `(line, col)`.
+    pub fn lookup_rust_line_col(&self, line: usize, col: usize) -> Option<Span> {
+        if line == 0 {
+            return None;
+        }
+        let best = self
+            .col_mappings
+            .iter()
+            .filter(|m| m.rs_line == line && col >= m.rs_col && col <= m.rs_end_col)
+            .min_by_key(|m| m.rs_end_col.saturating_sub(m.rs_col))
+            .map(|m| m.sr_span);
+        best.or_else(|| self.lookup_rust_line(line))
+    }
+
     pub fn line_count(&self) -> usize {
         self.line_spans.len()
     }
 
-    /// Serializes line-level mappings as JSON for production stack-trace / log symbolication.
+    pub fn col_mappings(&self) -> &[ColumnMapping] {
+        &self.col_mappings
+    }
+
+    /// Serializes line- and column-accurate mappings as SourceMap v2 JSON for debuggers and symbolication.
     pub fn to_json(&self, rs_file: &str, sr_file: &SourceFile) -> String {
         let mut entries = Vec::with_capacity(self.line_spans.len());
+        let mut col_by_line: std::collections::HashMap<usize, (usize, usize)> =
+            std::collections::HashMap::new();
+        for cm in &self.col_mappings {
+            col_by_line
+                .entry(cm.rs_line)
+                .or_insert((cm.rs_col, cm.rs_end_col));
+        }
         for (idx, span) in self.line_spans.iter().enumerate() {
             let rs_line = idx + 1;
             let lc = sr_file.line_col(span.start);
+            let (rs_col, rs_end_col) = col_by_line.get(&rs_line).copied().unwrap_or((1, 1));
             entries.push(format!(
-                r#"{{"rs_line":{rs_line},"sr_line":{},"sr_col":{}}}"#,
+                r#"{{"rs_line":{rs_line},"rs_col":{rs_col},"rs_end_col":{rs_end_col},"sr_line":{},"sr_col":{}}}"#,
                 lc.line, lc.col
             ));
         }
         format!(
-            r#"{{"version":1,"rs_file":{},"sr_file":{},"mappings":[{}]}}"#,
+            r#"{{"version":2,"rs_file":{},"sr_file":{},"mappings":[{}]}}"#,
             format_rust_string_literal(rs_file),
             format_rust_string_literal(&sr_file.name),
             entries.join(",")
@@ -56,6 +92,7 @@ pub fn generate(program: &Program) -> CodegenOutput {
         rust_code: gen.buf,
         source_map: SourceMap {
             line_spans: gen.line_spans,
+            col_mappings: gen.col_mappings,
         },
     }
 }
@@ -63,6 +100,7 @@ pub fn generate(program: &Program) -> CodegenOutput {
 struct Generator {
     buf: String,
     line_spans: Vec<Span>,
+    col_mappings: Vec<ColumnMapping>,
     indent: usize,
     path_roots: HashSet<String>,
     locals: RefCell<Vec<HashSet<String>>>,
@@ -124,6 +162,7 @@ impl Generator {
         Self {
             buf: String::new(),
             line_spans: Vec::new(),
+            col_mappings: Vec::new(),
             indent: 0,
             path_roots,
             locals: RefCell::new(Vec::new()),
@@ -223,9 +262,18 @@ impl Generator {
     }
 
     fn push_line(&mut self, line: &str, span: Span) {
+        let rs_line = self.line_spans.len() + 1;
         if !line.is_empty() {
+            let rs_col = self.indent * 4 + 1;
+            let rs_end_col = self.indent * 4 + line.len();
             self.write_indent();
             self.buf.push_str(line);
+            self.col_mappings.push(ColumnMapping {
+                rs_line,
+                rs_col,
+                rs_end_col,
+                sr_span: span,
+            });
         }
         self.buf.push('\n');
         self.line_spans.push(span);
@@ -1396,5 +1444,30 @@ function check():
         assert!(!out.rust_code.contains("to_string"));
         assert!(out.rust_code.contains("let arr = [1, 2, 3];"));
         assert!(!out.rust_code.contains("vec!"));
+    }
+
+    #[test]
+    fn sourcemap_v2_tracks_columns_and_serializes_version_2() {
+        let src = "public function main():\n    let x = 42\n";
+        let sf = SourceFile::new("app.sr", src);
+        let tokens = lex(src).expect("lex");
+        let prog = parse(&tokens).expect("parse");
+        let out = generate(&prog);
+        let json = out.source_map.to_json("app.rs", &sf);
+        assert!(json.contains("\"version\":2"));
+        assert!(json.contains("\"rs_col\":"));
+        assert!(json.contains("\"rs_end_col\":"));
+        let let_line = out
+            .rust_code
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains("let x = 42"))
+            .map(|(i, _)| i + 1)
+            .expect("find let line");
+        let span = out
+            .source_map
+            .lookup_rust_line_col(let_line, 6)
+            .expect("column lookup");
+        assert_eq!(sf.line_col(span.start).line, 2);
     }
 }

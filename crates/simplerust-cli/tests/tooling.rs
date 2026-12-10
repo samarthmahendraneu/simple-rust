@@ -4,9 +4,10 @@ use std::process::Command;
 
 use simplerust_cli::lsp::{handle_lsp_io, read_lsp_frame, write_lsp_frame};
 use simplerust_cli::{
-    benchmark_pair, build_cargo_project, convert_file, eject_project, format_file, new_project,
-    review_files, review_git, review_git_with_format, roundtrip_check_file, symbolize_text,
-    transpile_file_with_sourcemap, TempDir, TempFile,
+    benchmark_pair, build_cargo_project, build_file_with_debug_map, convert_file, eject_project,
+    format_file, new_project, resolve_sr_breakpoint, review_files, review_git,
+    review_git_with_format, roundtrip_check_file, symbolize_text, transpile_file_with_sourcemap,
+    TempDir, TempFile,
 };
 use simplerust_format::format_source;
 
@@ -385,7 +386,7 @@ fn editor_bundles_and_grammars_are_valid_and_synced() {
     ))
     .expect("jetbrains Comments.tmPreferences");
 
-    assert!(vscode_pkg.contains("\"version\": \"0.7.0\""));
+    assert!(vscode_pkg.contains("\"version\": \"0.8.0\""));
     for tm in [&vscode_tm, &jb_tm] {
         assert!(tm.contains("\"scopeName\": \"source.simplerust\""));
         assert!(tm.contains("variable.language.self.simplerust"));
@@ -513,7 +514,8 @@ fn sourcemap_and_symbolize_map_rust_backtraces_to_sr() {
     let rs_code = transpile_file_with_sourcemap(&sr_path, Some(&rs_path), Some(&map_path))
         .expect("transpile with sourcemap");
     let map_json = std::fs::read_to_string(&map_path).expect("read sourcemap json");
-    assert!(map_json.contains("\"version\":1"));
+    assert!(map_json.contains("\"version\":2"));
+    assert!(map_json.contains("\"rs_col\":"));
 
     let print_rs_line = rs_code
         .lines()
@@ -925,6 +927,59 @@ fn lsp_v07_signature_help_references_rename_code_action_and_rustc_didsave() {
     assert!(joined.contains("Format SimpleRust document"));
     // didSave triggers rustc diagnostic on bad_types.sr
     assert!(joined.contains("simplerust (rustc)"));
+}
+
+#[test]
+fn debug_build_breakpoint_resolution_and_column_symbolize() {
+    let work = TempDir::new("debug_v08").expect("temp dir");
+    let sr_path = work.path.join("svc.sr");
+    let rs_path = work.path.join("svc.rs");
+    let bin_path = work.path.join("svc.out");
+    let map_path = work.path.join("svc.sourcemap.json");
+
+    std::fs::write(
+        &sr_path,
+        "public function main():\n    let a = 15\n    let b = a * 2\n    print(\"dbg={}\", b)\n",
+    )
+    .expect("write svc.sr");
+
+    build_file_with_debug_map(&sr_path, &bin_path, false, &rs_path, &map_path)
+        .expect("build_file_with_debug_map");
+    assert!(rs_path.is_file());
+    assert!(map_path.is_file());
+    assert!(bin_path.is_file());
+
+    let run = Command::new(&bin_path).output().expect("run debug bin");
+    assert!(run.status.success());
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "dbg=30\n");
+
+    let sm_json = std::fs::read_to_string(&map_path).expect("read sourcemap");
+    let (bp_rs_file, bp_rs_line) =
+        resolve_sr_breakpoint(&sm_json, "svc.sr", 4).expect("resolve breakpoint");
+    assert!(bp_rs_file.ends_with("svc.rs"));
+    assert!(bp_rs_line >= 5);
+
+    let bin = env!("CARGO_BIN_EXE_simplerust");
+    let bp_cli = Command::new(bin)
+        .args(["bp"])
+        .arg(&map_path)
+        .arg("svc.sr:4")
+        .output()
+        .expect("run simplerust bp");
+    assert!(bp_cli.status.success());
+    let bp_stdout = String::from_utf8_lossy(&bp_cli.stdout);
+    assert!(bp_stdout.contains("breakpoint set --file"));
+
+    // Backward-compatible v1 JSON still symbolizes accurately.
+    let v1_json = format!(
+        r#"{{"version":1,"rs_file":"{}","sr_file":"svc.sr","mappings":[{{"rs_line":{bp_rs_line},"sr_line":4,"sr_col":5}}]}}"#,
+        rs_path.display()
+    );
+    let log = format!("at {}:{bp_rs_line}:8\n", rs_path.display());
+    let sym_v1 = symbolize_text(&log, &v1_json).expect("symbolize v1");
+    assert!(sym_v1.contains("svc.sr:4:5"));
+    let sym_v2 = symbolize_text(&log, &sm_json).expect("symbolize v2");
+    assert!(sym_v2.contains("svc.sr:4:"));
 }
 
 fn serde_escape_for_test(s: &str) -> String {

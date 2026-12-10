@@ -94,8 +94,8 @@ Eliminate vendor/syntax lock-in and guarantee 100% compatibility with upstream R
 
 - **v0.7.0 — Rich Semantic LSP & Type-Check Diagnostics *(Complete)***
   - [x] Full formatted signatures (`hover`), `signatureHelp`, cross-module `references`, validated `rename`, `codeAction`, and `didSave` source-mapped `rustc` diagnostics in `simplerust lsp`
-- **v0.8.0 — Source-Mapped Debugging & Column-Accurate Spans**
-  - [ ] Column-accurate `SourceMap` mappings for diagnostics and DWARF/source-map debugging support in VS Code / LLDB / RustRover
+- **v0.8.0 — Source-Mapped Debugging & Column-Accurate Spans *(Complete)***
+  - [x] `SourceMap` v2 column ranges (`lookup_rust_line_col`), column-aware `rustc`/backtrace symbolication, `simplerust build --debug-map`, `simplerust bp`, and LLDB helper (`tooling/debug/simplerust_lldb.py`)
 - **v0.9.0 — Scale Verification & Security Hardening**
   - [ ] Continuous `cargo-fuzz` LibFuzzer targets for lexer, parser, codegen, and reverse transpiler; formal audit of recursive bounds and filesystem sandboxing
   - [ ] Real-world open-source crate migration benchmark (`>= 98%` unattended `rs -> sr -> rs` pass rate on target corpus)

@@ -40,3 +40,12 @@ To get live SimpleRust parse/lex diagnostics and `Reformat Code` support inside 
 ## Generated `.rs` Files in `.simplerust/`
 
 SimpleRust stores intermediate generated Rust crates inside `.simplerust/`. That directory is listed in `.gitignore`, and generated `.rs` files include `#![allow(unused_parens, clippy::needless_return)]` so RustRover/CLion Clippy inspections stay clean if you inspect generated output.
+
+## 4. Source-Mapped Debugging (LLDB)
+
+```bash
+simplerust build app.sr -o target/app --debug-map target/app.sourcemap.json
+simplerust bp target/app.sourcemap.json app.sr:12
+lldb -o "command script import tooling/debug/simplerust_lldb.py" target/app
+```
+

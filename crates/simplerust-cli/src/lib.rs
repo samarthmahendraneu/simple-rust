@@ -292,10 +292,35 @@ pub fn remap_rustc_diagnostics(
                 if let Some(rest) = after.strip_prefix(':') {
                     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
                     if let Ok(rust_line) = digits.parse::<usize>() {
-                        if let Some(span) = source_map.lookup_rust_line(rust_line) {
+                        let after_line = &rest[digits.len()..];
+                        let rust_col = after_line.strip_prefix(':').and_then(|c_rest| {
+                            let cd: String =
+                                c_rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                            cd.parse::<usize>().ok()
+                        });
+                        let span_opt = match rust_col {
+                            Some(col) => source_map.lookup_rust_line_col(rust_line, col),
+                            None => source_map.lookup_rust_line(rust_line),
+                        };
+                        if let Some(span) = span_opt {
                             let lc = sr_file.line_col(span.start);
-                            let tail = &rest[digits.len()..];
-                            let replaced = format!("{}{sr_name}:{}{tail}", &line[..idx], lc.line);
+                            let replaced = if let Some(col_rest) = after_line.strip_prefix(':') {
+                                let col_digits_len =
+                                    col_rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+                                if col_digits_len > 0 {
+                                    let tail = &col_rest[col_digits_len..];
+                                    format!(
+                                        "{}{sr_name}:{}:{}{tail}",
+                                        &line[..idx],
+                                        lc.line,
+                                        lc.col
+                                    )
+                                } else {
+                                    format!("{}{sr_name}:{}{after_line}", &line[..idx], lc.line)
+                                }
+                            } else {
+                                format!("{}{sr_name}:{}{after_line}", &line[..idx], lc.line)
+                            };
                             remapped.push(replaced);
                             matched = true;
                             break;
@@ -460,6 +485,152 @@ pub fn build_file(input: &Path, out_bin: &Path, release: bool) -> Result<(), Str
             &compiled.source_map,
         ))
     }
+}
+
+/// Compiles a `.sr` file with DWARF debuginfo (`rustc -g`), keeping `rs_out` and writing a v2 JSON sourcemap.
+pub fn build_file_with_debug_map(
+    input: &Path,
+    out_bin: &Path,
+    release: bool,
+    rs_out: &Path,
+    sourcemap_out: &Path,
+) -> Result<(), String> {
+    let source = fs::read_to_string(input)
+        .map_err(|e| format!("failed to read '{}': {e}", input.display()))?;
+    let sr_name = input.display().to_string();
+    let sr_file = SourceFile::new(&sr_name, &source);
+    let (program, compiled) = compile_source_with_ast(&sr_name, &source)?;
+    let has_modules = program
+        .items
+        .iter()
+        .any(|it| matches!(it.kind, ItemKind::Module(_)));
+
+    let mut cmd = Command::new("rustc");
+    cmd.arg("--edition=2021").arg("-g");
+    if release {
+        cmd.arg("-O");
+    }
+
+    if has_modules {
+        let rs_dir = rs_out.parent().unwrap_or_else(|| Path::new("."));
+        fs::create_dir_all(rs_dir)
+            .map_err(|e| format!("failed to create '{}': {e}", rs_dir.display()))?;
+        let mut visited = HashSet::new();
+        let mut mappings = Vec::new();
+        transpile_module_tree(input, rs_out, true, &mut visited, &mut mappings)?;
+        fs::write(sourcemap_out, serialize_transpiled_sourcemap(&mappings))
+            .map_err(|e| format!("failed to write '{}': {e}", sourcemap_out.display()))?;
+
+        let output = cmd
+            .arg(rs_out)
+            .arg("-o")
+            .arg(out_bin)
+            .output()
+            .map_err(|e| format!("failed to invoke rustc: {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(remap_multi_file_diagnostics(&stderr, &mappings))
+        }
+    } else {
+        if let Some(parent) = rs_out.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create '{}': {e}", parent.display()))?;
+        }
+        fs::write(rs_out, &compiled.rust_code)
+            .map_err(|e| format!("failed to write '{}': {e}", rs_out.display()))?;
+        let sm_json = compiled
+            .source_map
+            .to_json(&rs_out.display().to_string(), &sr_file);
+        fs::write(sourcemap_out, sm_json)
+            .map_err(|e| format!("failed to write '{}': {e}", sourcemap_out.display()))?;
+
+        let output = cmd
+            .arg(rs_out)
+            .arg("-o")
+            .arg(out_bin)
+            .output()
+            .map_err(|e| format!("failed to invoke rustc: {e}"))?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            Err(remap_rustc_diagnostics(
+                &stderr,
+                rs_out,
+                &sr_name,
+                &sr_file,
+                &compiled.source_map,
+            ))
+        }
+    }
+}
+
+/// Resolves a `.sr:<line>` breakpoint query to generated `(<rs_file>, <rs_line>)` from a JSON sourcemap.
+pub fn resolve_sr_breakpoint(
+    sourcemap_json: &str,
+    sr_query: &str,
+    sr_line: usize,
+) -> Result<(String, usize), String> {
+    let root =
+        JsonParser::parse(sourcemap_json).map_err(|e| format!("invalid sourcemap JSON: {e}"))?;
+    let default_rs = root.get("rs_file").and_then(|v| v.as_str());
+    let default_sr = root.get("sr_file").and_then(|v| v.as_str());
+    let mappings = root
+        .get("mappings")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "invalid sourcemap JSON: missing 'mappings' array".to_string())?;
+
+    let mut exact_or_next: Option<(usize, String, usize)> = None;
+    let mut nearest: Option<(usize, String, usize)> = None;
+    let query_fname = Path::new(sr_query)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(sr_query);
+
+    for item in mappings {
+        let Some(m_rs_line) = item.get("rs_line").and_then(|v| v.as_usize()) else {
+            continue;
+        };
+        let Some(m_sr_line) = item.get("sr_line").and_then(|v| v.as_usize()) else {
+            continue;
+        };
+        let Some(rs_file) = item.get("rs_file").and_then(|v| v.as_str()).or(default_rs) else {
+            continue;
+        };
+        let Some(sr_file) = item.get("sr_file").and_then(|v| v.as_str()).or(default_sr) else {
+            continue;
+        };
+        let sr_fname = Path::new(sr_file)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(sr_file);
+        if sr_file != sr_query && !sr_file.ends_with(sr_query) && sr_fname != query_fname {
+            continue;
+        }
+        if m_sr_line >= sr_line {
+            let dist = m_sr_line - sr_line;
+            if exact_or_next
+                .as_ref()
+                .is_none_or(|(best_d, _, _)| dist < *best_d)
+            {
+                exact_or_next = Some((dist, rs_file.to_string(), m_rs_line));
+            }
+        }
+        let abs_dist = m_sr_line.abs_diff(sr_line);
+        if nearest
+            .as_ref()
+            .is_none_or(|(best_d, _, _)| abs_dist < *best_d)
+        {
+            nearest = Some((abs_dist, rs_file.to_string(), m_rs_line));
+        }
+    }
+
+    exact_or_next
+        .or(nearest)
+        .map(|(_, f, l)| (f, l))
+        .ok_or_else(|| format!("no sourcemap entry matching '{sr_query}:{sr_line}'"))
 }
 
 /// Compiles and executes a `.sr` file, returning its process output.
@@ -1536,6 +1707,8 @@ pub fn symbolize_text(log_text: &str, sourcemap_json: &str) -> Result<String, St
     struct MapEntry {
         rs_needles: Vec<String>,
         rs_line: usize,
+        rs_col: Option<usize>,
+        rs_end_col: Option<usize>,
         sr_file: String,
         sr_line: usize,
         sr_col: usize,
@@ -1549,6 +1722,8 @@ pub fn symbolize_text(log_text: &str, sourcemap_json: &str) -> Result<String, St
         let Some(sr_line) = item.get("sr_line").and_then(|v| v.as_usize()) else {
             continue;
         };
+        let rs_col = item.get("rs_col").and_then(|v| v.as_usize());
+        let rs_end_col = item.get("rs_end_col").and_then(|v| v.as_usize());
         let sr_col = item.get("sr_col").and_then(|v| v.as_usize()).unwrap_or(1);
         let rs_file = item
             .get("rs_file")
@@ -1584,6 +1759,8 @@ pub fn symbolize_text(log_text: &str, sourcemap_json: &str) -> Result<String, St
         entries.push(MapEntry {
             rs_needles: needles,
             rs_line,
+            rs_col,
+            rs_end_col,
             sr_file: sr_file.to_string(),
             sr_line,
             sr_col,
@@ -1593,7 +1770,8 @@ pub fn symbolize_text(log_text: &str, sourcemap_json: &str) -> Result<String, St
     let mut out_lines = Vec::new();
     for line in log_text.lines() {
         let mut current = line.to_string();
-        'line_loop: for e in &entries {
+        let mut matched_span: Option<(usize, usize, String, usize, usize, &str)> = None;
+        for e in &entries {
             for needle in &e.rs_needles {
                 if let Some(idx) = find_path_with_boundary(&current, needle) {
                     let after = &current[idx + needle.len()..];
@@ -1602,30 +1780,61 @@ pub fn symbolize_text(log_text: &str, sourcemap_json: &str) -> Result<String, St
                             rest.chars().take_while(|c| c.is_ascii_digit()).collect();
                         if let Ok(parsed_line) = digits.parse::<usize>() {
                             if parsed_line == e.rs_line {
-                                let mut tail = &rest[digits.len()..];
-                                // Consume optional `:col` right after `:line`
+                                let after_line = &rest[digits.len()..];
+                                let mut parsed_col: Option<usize> = None;
+                                let mut tail = after_line;
                                 if let Some(after_col_colon) = tail.strip_prefix(':') {
-                                    let col_digits_len = after_col_colon
-                                        .bytes()
-                                        .take_while(|b| b.is_ascii_digit())
-                                        .count();
-                                    if col_digits_len > 0 {
-                                        tail = &after_col_colon[col_digits_len..];
+                                    let col_digits: String = after_col_colon
+                                        .chars()
+                                        .take_while(|c| c.is_ascii_digit())
+                                        .collect();
+                                    if !col_digits.is_empty() {
+                                        parsed_col = col_digits.parse::<usize>().ok();
+                                        tail = &after_col_colon[col_digits.len()..];
                                     }
                                 }
-                                current = format!(
-                                    "{}{}:{}:{}{tail}",
-                                    &current[..idx],
-                                    e.sr_file,
-                                    e.sr_line,
-                                    e.sr_col
-                                );
-                                break 'line_loop;
+                                let col_ok = match (parsed_col, e.rs_col, e.rs_end_col) {
+                                    (Some(pc), Some(sc), Some(ec)) => pc >= sc && pc <= ec,
+                                    _ => true,
+                                };
+                                if col_ok || matched_span.is_none() {
+                                    matched_span = Some((
+                                        idx,
+                                        0,
+                                        e.sr_file.clone(),
+                                        e.sr_line,
+                                        e.sr_col,
+                                        tail,
+                                    ));
+                                    if col_ok && parsed_col.is_some() && e.rs_col.is_some() {
+                                        current = format!(
+                                            "{}{}:{}:{}{tail}",
+                                            &current[..idx],
+                                            e.sr_file,
+                                            e.sr_line,
+                                            e.sr_col
+                                        );
+                                        matched_span = None;
+                                        break;
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+            if matched_span.is_none() && current != line {
+                break;
+            }
+        }
+        if let Some((idx, _, sr_file, sr_line, sr_col, tail)) = matched_span {
+            current = format!(
+                "{}{}:{}:{}{tail}",
+                &current[..idx],
+                sr_file,
+                sr_line,
+                sr_col
+            );
         }
         out_lines.push(current);
     }

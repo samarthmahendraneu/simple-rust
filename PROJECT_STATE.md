@@ -1,6 +1,6 @@
 # SimpleRust Project State
 
-**Last Updated:** 2026-12-09 (Run 009 — `v0.7.0` Rich Semantic LSP & Type-Check `didSave` Diagnostics)  
+**Last Updated:** 2026-12-09 (Run 010 — `v0.8.0` SourceMap v2 & Source-Mapped Debugging)  
 **Toolchain:** `rustc 1.91.1 (ed61e7d7e 2025-11-07)`, `cargo 1.91.1`, `rustfmt 1.8.0-stable`, `clippy 0.1.91`
 
 ## Current Milestone
