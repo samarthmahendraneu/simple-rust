@@ -1,0 +1,64 @@
+const BASE_OFFSET: Int32 = 10
+static SERVICE_READY: Bool = true
+
+extern "C":
+    function abs(n: Int32) -> Int32
+
+struct Meters(Int32)
+
+struct Point:
+    x: Int32
+    y: Int32
+
+struct Holder[lifetime a]:
+    label: borrow lifetime a str
+
+implement[lifetime a] Holder[lifetime a]:
+    function get(borrow lifetime a self) -> borrow lifetime a str:
+        return self.label
+
+function show_double[T](val: borrow T) -> String where T: std.fmt.Display + Clone:
+    let copy_val = val.clone()
+    return format!("v={}", copy_val)
+
+function unwrap_or_zero(opt: Option[Int32]) -> Int32:
+    let Some(n) = opt else:
+        return 0
+    return n
+
+public function main():
+    let dist = Meters(32)
+    let total = dist.0 + BASE_OFFSET
+
+    let mutable items = vec![1, 2, 3]
+    let mutable pop_sum = 0
+    while let Some(top) = items.pop():
+        pop_sum += top
+
+    let pt = Point { x: 4, y: 9 }
+    match pt:
+        case Point { x, y: 9 }:
+            print("pt_x={}", x)
+        case Point { x, .. }:
+            print("other={}", x)
+
+    let code = 2
+    match code:
+        case 1 | 2 | 3:
+            print("bucket=small")
+        case _:
+            print("bucket=other")
+
+    if let Some(found) = Some(7):
+        print("iflet={}", found)
+
+    let holder = Holder { label: "tier0" }
+    print("holder={}", holder.get())
+    print("where={}", show_double(borrow total))
+    print("let_else={} {}", unwrap_or_zero(Some(total)), unwrap_or_zero(None))
+    print("ready={} pop_sum={}", SERVICE_READY, pop_sum)
+
+    # SAFETY: verified raw block preserves exact semantics and comments
+    rust:
+        let raw_sum = 6 * 7;
+        println!("raw={}", raw_sum);

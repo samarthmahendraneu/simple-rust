@@ -1,0 +1,33 @@
+import std.sync: Arc, Mutex
+import std.sync.mpsc
+import std.thread
+
+function run_worker(counter_ref: Arc[Mutex[Int32]], sender: mpsc.Sender[Int32], worker_id: Int32):
+    let mutable guard = counter_ref.lock().unwrap()
+    *guard += worker_id * 10
+    sender.send(worker_id).unwrap()
+
+public function main():
+    let shared = Arc.new(Mutex.new(0))
+    let tuple = mpsc.channel()
+    let tx = tuple.0
+    let rx = tuple.1
+
+    let mutable handles = Vector.new()
+    for worker_id in 1..=3:
+        let counter_ref = Arc.clone(borrow shared)
+        let sender = tx.clone()
+        let h = thread.spawn(move lambda() => run_worker(counter_ref, sender, worker_id))
+        handles.push(h)
+
+    drop(tx)
+    for h in handles:
+        h.join().unwrap()
+
+    let mutable ids = Vector.new()
+    while let Ok(id) = rx.recv():
+        ids.push(id)
+    ids.sort()
+
+    let final_total = *shared.lock().unwrap()
+    print("total={} ids={:?}", final_total, ids)

@@ -1,0 +1,33 @@
+import std.sync: Arc, Mutex
+import std.sync.mpsc
+import std.thread
+
+function worker_step(acc_ref: Arc[Mutex[Int32]], tx_ref: mpsc.Sender[Int32], i: Int32):
+    let mutable g = acc_ref.lock().unwrap()
+    *g += i * i
+    tx_ref.send(i * 2).unwrap()
+
+public function main():
+    let acc = Arc.new(Mutex.new(0))
+    let ch = mpsc.channel()
+    let tx = ch.0
+    let rx = ch.1
+
+    let mutable workers = Vector.new()
+    for i in 1..=4:
+        let acc_ref = Arc.clone(borrow acc)
+        let tx_ref = tx.clone()
+        let h = thread.spawn(move lambda() => worker_step(acc_ref, tx_ref, i))
+        workers.push(h)
+
+    drop(tx)
+    for h in workers:
+        h.join().unwrap()
+
+    let mutable msgs = Vector.new()
+    while let Ok(v) = rx.recv():
+        msgs.push(v)
+    msgs.sort()
+
+    let sum = *acc.lock().unwrap()
+    print("sum={} msgs={:?}", sum, msgs)

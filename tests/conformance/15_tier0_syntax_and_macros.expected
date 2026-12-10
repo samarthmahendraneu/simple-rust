@@ -1,0 +1,8 @@
+pt_x=4
+bucket=small
+iflet=7
+holder=tier0
+where=v=42
+let_else=42 0
+ready=true pop_sum=6
+raw=42
