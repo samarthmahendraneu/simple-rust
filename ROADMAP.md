@@ -62,18 +62,13 @@ Make `Rust → SimpleRust` accurate and ergonomic enough that teams adopt it for
 - **v0.3.0 — Review Diff MVP *(Complete)***
   - [x] `simplerust review <file.rs> [<new.rs>]` CLI command with pure-std LCS unified diff (`--- a/*.sr`, `+++ b/*.sr`)
   - [x] JetBrains TextMate bundle (`tooling/jetbrains-simplerust/`) & Clippy-clean generated headers
-- **v0.4.0 — Real-World Rust Grammar Coverage in `simplerust-reverse`**
-  - [ ] Parse and convert multi-line function signatures, `where` clauses, tuple structs, `impl Trait`, `async fn`, `for<'a>` HRTBs, and nested generics cleanly
-  - [ ] Convert `if let`, `while let`, `let ... else`, or-patterns (`a | b`), and struct pattern destructuring (`Point { x, y }`)
-  - [ ] Handle macro call invocations (`vec![]`, `format!()`, `matches!()`, `tracing::info!()`) and inline attributes without syntax corruption
-  - **Exit Criterion:** `>= 90%` parse + conversion success on curated *Rust By Example* & standard-library snippet corpus.
-- **v0.5.0 — Lossless Trivia & Comment-Preserving CST Engine**
-  - [ ] Upgrade `simplerust-reverse` from line-based heuristics to a span-aware Rust token/CST parser that preserves trailing comments, doc blocks, blank lines, and multi-line expressions
-  - [ ] Support `git diff` / PR patch streaming (`simplerust review --git <base>..<head>`) and GitHub PR review comment Markdown/SARIF output
-  - **Exit Criterion:** Idempotent formatting & zero comment loss across 50+ multi-file Rust fixtures.
-- **v0.6.0 — Bidirectional Diff & Git Driver Integration**
-  - [ ] `git difftool` / GitHub Action integration rendering side-by-side `.rs` ↔ `.sr` hunks directly in pull requests
-  - [ ] Semantic equivalence checker (`simplerust roundtrip-check <crate>`) proving `rs -> sr -> rs` produces AST- and behavior-equivalent Rust
+- **v0.4.0 — Tier-0 Grammar Expansion, Git Review & Round-Trip Verification *(Complete)***
+  - [x] Parse and convert multi-line function signatures, `where` clauses, tuple structs, `const`/`static`, `extern` blocks, and nested generics cleanly
+  - [x] Convert `if let`, `while let`, `let ... else`, or-patterns (`a | b`), `/* ... */` block comments, and macro call invocations
+  - [x] `simplerust review --git [<rev-range>]` & `simplerust roundtrip-check <file.rs>` verifying `rs -> sr -> rs` via `rustc --emit=metadata`
+- **v0.5.0 — Lossless Trivia & SARIF PR Reporting**
+  - [ ] Full span-aware CST engine preserving arbitrary inline trailing comments & whitespace across 50+ multi-file Rust fixtures
+  - [ ] GitHub PR review comment Markdown/SARIF output & automated `crates.io` round-trip corpus CI gate
 
 ### Phase 9 — Bottleneck 2: Zero-Lock-In Ejection & Full `SimpleRust → Rust` Parity (`v0.3.0` → `v0.6.0`)
 
@@ -82,19 +77,18 @@ Eliminate vendor/syntax lock-in and guarantee 100% compatibility with upstream R
 - **v0.3.0 — Standalone Crate Ejection MVP *(Complete)***
   - [x] `simplerust eject <src_dir> -o <dst_dir> [--no-fmt]` exporting standalone `Cargo.toml` (`[dependencies]`, `[dev-dependencies]`, `[features]`) + `src/**/*.rs` + `rustfmt` formatting
   - [x] Verified standalone `rustc` compilation of ejected crates with zero SimpleRust runtime dependency
-- **v0.4.0 — Core Missing Rust Constructs (`SimpleRust → Rust`)**
-  - [ ] `where` clauses on functions, structs, enums, traits, and `implement` blocks
-  - [ ] Tuple structs (`struct Wrapper(Int32)`), struct pattern destructuring (`case Point { x, y }:`), or-patterns (`case 1 | 2:`), `if let` / `while let` / `let ... else`
-  - [ ] Multi-item `extern "C"` blocks, `static` items, and turbofish ergonomics where needed
-  - **Exit Criterion:** Raise `COMPATIBILITY.md` full-support score from 10/19 to `>= 15/19` with compile-fail + differential parity tests.
-- **v0.5.0 — Idiomatic Clean Ejection & Native-Rust Escape Hatches**
-  - [ ] Preserve user comments, docstrings (`##` -> `///`), and idiomatic naming/layout during `simplerust eject` (zero compiler-generated boilerplate beyond necessary lint attributes)
-  - [ ] Native-Rust escape blocks (syntax TBD in ADR, e.g. `rust:` / `@raw_rust`) and declarative/proc-macro pass-through (`serde`, `thiserror`, `clap`, `tokio::main`)
-  - [ ] Multi-crate Cargo workspace pass-through (`[workspace]` members mixing `.rs` and `.sr` crates in one Cargo build graph)
-  - **Exit Criterion:** Clean offline + online Cargo workspace builds mixing `.sr` and external crates, verified by CI `eject && cargo test`.
+- **v0.4.0 — Tier-0 Language Parity, Workspaces, Sourcemaps & Semantic LSP *(Complete)***
+  - [x] `where` clauses on functions, structs, enums, traits, trait methods, and `implement` blocks
+  - [x] Tuple structs (`struct Meters(Int32)`), struct pattern destructuring (`case Point { x, .. }:`), or-patterns (`case 1 | 2:`), `if let` / `while let` / `let ... else`
+  - [x] Multi-item `extern "C":` blocks, `const`/`static` items, `borrow lifetime a [mutable] self`, `Holder[lifetime a]`, `rust:` escape blocks, `#` comment preservation (`# SAFETY:` -> `// SAFETY:`)
+  - [x] Multi-crate Cargo `[workspace]` builds & ejections mixing `.sr` and `.rs` crates with path rewriting, `.simplerust-sourcemap.json`, `simplerust symbolize`, and AST-backed LSP (`hover`, `definition`, `documentSymbol`, `completion`)
+  - **Exit Criterion Met:** Raised `COMPATIBILITY.md` full-support score from `10/19` to **`15/19` Supported** (`19/19` Supported or Partial).
+- **v0.5.0 — Online Crates Corpus & Native DWARF Integration**
+  - [ ] Online `crates.io` (`serde`, `thiserror`, `clap`, `tokio`) CI test harness via `--online`
+  - [ ] Emit `#line` / DWARF debuginfo bridges alongside `.simplerust-sourcemap.json` for native source-level breakpoints
 - **v0.6.0 — Complete Rust 2021/2024 Feature Parity Target**
-  - [ ] Declarative `macro_rules!` bridge, async traits/closures, full pattern matching guards, and const evaluation parity
-  - **Exit Criterion:** `19/19` tracked Rust feature areas at Supported or Verified Partial with external crate integration suite (`serde`, `clap`, `tokio`).
+  - [ ] Native `macro_rules!` bridge, async traits/closures, and multi-target `@cfg` CI matrix
+  - **Exit Criterion:** `19/19` tracked Rust feature areas at Supported or Verified Partial with external online crate integration suite.
 
 ### Phase 10 — Enterprise Readiness & 1.0 GA (`v0.7.0` → `v1.0.0`)
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (2026-12-09) — Tier-0 Service Readiness, Workspaces, Sourcemaps & Semantic LSP
+- **Core Tier-0 Rust Syntax & Escape Hatches (`ADR-008`):** Added `where` clauses (functions, structs, enums, traits, trait methods, `implement`), tuple structs (`struct Meters(Int32)`), `if let` / `while let` / `let ... else`, or-patterns (`1 | 2`), struct pattern destructuring (`Point { x, y: b, .. }`), module-level `const`/`static`, multi-item `extern "C":` FFI blocks, lifetime method receivers (`borrow lifetime a [mutable] self`), lifetime type arguments (`Holder[lifetime a]`), balanced macro calls (`ident!(...)`/`[...]`/`{...}`), explicit indented `rust:` raw blocks, and preserved `#` comments (`# SAFETY:` -> `// SAFETY:`).
+- **Concurrency Verification:** Verified `std.thread.spawn`, `Arc`, `Mutex`, and `std.sync.mpsc.channel` via conformance (`16_concurrency_threads_channels.sr`) and differential (`concurrency.sr` vs `concurrency.rs`) tests.
+- **Workspaces, Sourcemaps & Observability (`simplerust-cli`):** Added multi-crate Cargo `[workspace]` `members` support mixing `.sr` and `.rs` crates in `cargo-build` and `eject` (with path rewriting, `[package]` extra metadata, `build.rs`/`build.sr`, `tests/*.sr`, `--online`, and `.simplerust-sourcemap.json`), `--emit-sourcemap` on `transpile`, and `simplerust symbolize` to map Rust backtraces back to `.sr:<line>:<col>`.
+- **Semantic LSP (`simplerust lsp`):** Added AST-indexed `textDocument/documentSymbol`, `textDocument/hover`, `textDocument/definition` (same-file + sibling `.sr` modules), and `textDocument/completion` over stdio JSON-RPC 2.0.
+- **Reverse Transpiler & Review Tooling (`simplerust-reverse`):** Added multi-line signature/`where` joining, `/* ... */` block-comment conversion, Tier-0 syntax reversal, `simplerust review --git [<rev>]`, and `simplerust roundtrip-check <file.rs>`.
+
 ## 0.3.0 (2026-12-09) — JetBrains IDE Support, Bidirectional Review/Ejection & Enterprise Roadmap
 - **Bottleneck 1 (`Rust → SimpleRust` Review Wedge):** Added pure-std LCS `unified_diff` & `review_rust_diff` in `simplerust-reverse` and `simplerust review <file.rs> [<new.rs>]` in `simplerust-cli`, rendering single Rust files or PR diff pairs as readable `.sr` hunks without modifying `.rs` builds.
 - **Bottleneck 2 (`SimpleRust → Rust` Zero-Lock-In Ejection):** Added `simplerust eject <src_dir> -o <dst_dir> [--no-fmt]`, exporting standalone compilable Rust/Cargo crates (`Cargo.toml` + `src/**/*.rs` + optional `rustfmt`) with zero SimpleRust runtime dependencies.

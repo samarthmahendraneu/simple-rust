@@ -131,12 +131,32 @@ Because SimpleRust avoids sigil-heavy `!` macro syntax for standard printing:
   - `borrow mutable expr` -> `&mut expr`
 - Generic parameters:
   - `function foo[lifetime a, T](x: borrow lifetime a T)` -> `fn foo<'a, T>(x: &'a T)`
+  - Receivers: `borrow lifetime a self` -> `&'a self`, `borrow lifetime a mutable self` -> `&'a mut self`
+  - Lifetime type arguments: `Holder[lifetime a]` -> `Holder<'a>`
 
-## 4. Currently Unsupported Rust Features
+### 3.7 `where` Clauses, Tuple Structs, `const`/`static`, and `extern "C":` Blocks
 
-The following Rust capabilities remain unsupported in v0.3.0 and are tracked in [BACKLOG.md](BACKLOG.md), [COMPATIBILITY.md](COMPATIBILITY.md), and [ROADMAP.md](ROADMAP.md):
-- `where` clauses on generic bounds and tuple structs (`struct Wrapper(Int32)`)
-- Or-patterns (`case 1 | 2:`) and struct field pattern destructuring (`case Point { x, y }:`)
-- User-defined declarative macros (`macro_rules!`) and procedural macro syntax adapters
-- Foreign library `extern "C" { ... }` blocks (individual `extern "C" function` declarations are supported)
-- Dedicated `std.thread` concurrency test suite and external online crate corpus (`serde`, `tokio`)
+- `where T: Clone + std.fmt.Display` on functions, structs, enums, traits, trait methods, and `implement` blocks lowers directly to Rust `where T: Clone + std::fmt::Display`.
+- Tuple structs `struct Meters(public Int32)` lower to `struct Meters(pub i32);`.
+- Module-level `const NAME: T = expr` and `static [mutable] NAME: T = expr` lower to `const NAME: T = expr;` and `static [mut] NAME: T = expr;`.
+- Foreign blocks `extern "C":` containing `function abs(n: Int32) -> Int32` lower to `extern "C" { fn abs(n: i32) -> i32; }`.
+
+### 3.8 Pattern Extensions (`if let`, `while let`, `let ... else`, Or-Patterns, Struct Patterns)
+
+- `if let pat = expr:` (`else:`) and `while let pat = expr:` lower to `if let pat = expr { ... }` / `while let pat = expr { ... }`.
+- `let pat = expr else:` lowers to `let pat = expr else { ... };`.
+- Or-patterns `p1 | p2` and struct destructuring `Point { x, y: b, .. }` lower 1:1 to Rust pattern syntax.
+
+### 3.9 Balanced Macro Calls, `rust:` Escape Blocks, and Comment Preservation
+
+- Postfix balanced macro calls `path!(...)`, `path![...]`, and `path!{...}` lower 1:1 (`vec![1, 2]`, `format!("{}", x)`), keeping token payloads intact without synthetic transformation.
+- Explicit indented `rust:` blocks (both top-level and statement-level) emit verbatim Rust source lines directly to the output `.rs` file without ever implicitly inserting `unsafe`.
+- Standalone `# ...` comment lines preserve through lexer/parser into emitted `// ...` comments (`## ...` remains `/// ...` doc comments).
+
+## 4. Remaining Boundaries & Unsupported Capabilities
+
+The following capabilities remain out of scope for `v0.4.0` and are tracked in [BACKLOG.md](BACKLOG.md), [COMPATIBILITY.md](COMPATIBILITY.md), [ROADMAP.md](ROADMAP.md), and [ADR-008](docs/decisions/ADR-008-tier0-syntax-macros-and-escape-blocks.md):
+- User-defined declarative macros (`macro_rules!`) natively in `.sr` syntax (work via `rust:` escape blocks)
+- Online crates.io resolution verification in CI (offline workspaces and mixed `.sr`+`.rs` Cargo workspaces are verified locally; `--online` flag skips `--offline` for network-enabled CI/environments)
+- Native in-binary DWARF `.sr` debuginfo mapping (currently bridged by `.simplerust-sourcemap.json` + `simplerust symbolize`)
+- Async executor runtime crates in offline tests (`async`/`await` syntax and `rustc --emit=metadata` are verified)

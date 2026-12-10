@@ -51,7 +51,7 @@
     },
     {
       "name": "keyword.declaration.simplerust",
-      "match": "\\b(public|function|let|mutable|borrow|lifetime|import|module|as|struct|enum|implement|trait|type|dynamic|lambda|move|async|const|extern)\\b"
+      "match": "\\b(public|function|let|mutable|borrow|lifetime|import|module|as|struct|enum|implement|trait|type|dynamic|lambda|move|async|const|static|where|extern|rust)\\b"
     },
     {
       "name": "keyword.operator.logical.simplerust",

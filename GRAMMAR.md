@@ -1,13 +1,17 @@
-# SimpleRust Grammar (EBNF, v0.3.0)
+# SimpleRust Grammar (EBNF, v0.4.0)
 
-This document defines the exact grammar accepted by `simplerust-parser` in v0.3.0.
+This document defines the exact grammar accepted by `simplerust-parser` in v0.4.0.
 
 ```ebnf
-Program         ::= ((DocComment | Attribute)* Item | NEWLINE)* EOF ;
+Program         ::= ((DocComment | Comment | Attribute)* Item | NEWLINE)* EOF ;
 Attribute       ::= "@" IDENT (("." | "::") IDENT)* ("(" ... ")")? ;
 
 Item            ::= ImportStmt
                   | ModuleDecl
+                  | ConstDecl
+                  | StaticDecl
+                  | ExternBlockDecl
+                  | RawRustBlock
                   | FunctionDecl
                   | StructDecl
                   | EnumDecl
@@ -18,34 +22,45 @@ ModuleDecl      ::= "public"? "module" IDENT NEWLINE ;
 ImportStmt      ::= "import" ModulePath ( "as" IDENT | ":" ImportItem ("," ImportItem)* )? NEWLINE ;
 ImportItem      ::= IDENT ("as" IDENT)? ;
 ModulePath      ::= IDENT (("." | "::") IDENT)* ;
+ConstDecl       ::= "public"? "const" IDENT ":" Type "=" Expr NEWLINE ;
+StaticDecl      ::= "public"? "static" "mutable"? IDENT ":" Type "=" Expr NEWLINE ;
+ExternBlockDecl ::= "extern" STRING? ":" NEWLINE INDENT (DocComment | Comment | ExternFnSig | NEWLINE)+ DEDENT ;
+ExternFnSig     ::= "public"? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? NEWLINE ;
+RawRustBlock    ::= "rust" ":" NEWLINE INDENT <verbatim Rust lines> DEDENT ;
+WhereClause     ::= "where" WherePredicate ("," WherePredicate)* ","? ;
+WherePredicate  ::= Lifetime ("+" Lifetime)* | Type ":" Type ("+" Type)* ;
 
 GenericParams   ::= "[" GenericParam ("," GenericParam)* ","? "]" ;
 GenericParam    ::= "lifetime" IDENT
                   | "const" IDENT ":" Type
                   | IDENT (":" Type ("+" Type)*)? ;
 
-FunctionDecl    ::= "public"? ("extern" STRING?)? "async"? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? ":" Block ;
+FunctionDecl    ::= "public"? ("extern" STRING?)? "async"? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? WhereClause? ":" Block ;
 ParamList       ::= Param ("," Param)* ","? ;
-Param           ::= "borrow" "mutable"? "self"
+Param           ::= "borrow" ("lifetime" IDENT)? "mutable"? "self"
                   | "mutable"? "self"
                   | "mutable"? IDENT ":" Type ;
 
-StructDecl      ::= "public"? "struct" IDENT GenericParams? ":" NEWLINE INDENT StructField+ DEDENT ;
-StructField     ::= DocComment* "public"? IDENT ":" Type NEWLINE ;
+StructDecl      ::= "public"? "struct" IDENT GenericParams? WhereClause? ( "(" TupleField ("," TupleField)* ","? ")" NEWLINE | ":" NEWLINE INDENT StructField+ DEDENT ) ;
+TupleField      ::= "public"? Type ;
+StructField     ::= DocComment* Comment* "public"? IDENT ":" Type NEWLINE ;
 
-EnumDecl        ::= "public"? "enum" IDENT GenericParams? ":" NEWLINE INDENT EnumVariant+ DEDENT ;
+EnumDecl        ::= "public"? "enum" IDENT GenericParams? WhereClause? ":" NEWLINE INDENT EnumVariant+ DEDENT ;
 EnumVariant     ::= DocComment* IDENT ( "(" TypeList ")" | ":" NEWLINE INDENT StructField+ DEDENT )? NEWLINE ;
 
-TraitDecl       ::= "public"? "trait" IDENT GenericParams? ":" NEWLINE INDENT (AssocTypeDecl | TraitMethod | "pass" | NEWLINE)+ DEDENT ;
+TraitDecl       ::= "public"? "trait" IDENT GenericParams? WhereClause? ":" NEWLINE INDENT (AssocTypeDecl | TraitMethod | "pass" | NEWLINE)+ DEDENT ;
 AssocTypeDecl   ::= "type" IDENT (":" Type ("+" Type)*)? NEWLINE ;
-TraitMethod     ::= DocComment* "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? (":" Block | NEWLINE) ;
-ImplDecl        ::= "implement" GenericParams? Type ("for" Type)? ":" NEWLINE INDENT ((DocComment | Attribute)* ("type" IDENT "=" Type NEWLINE | FunctionDecl) | NEWLINE)+ DEDENT ;
+TraitMethod     ::= DocComment* "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? WhereClause? (":" Block | NEWLINE) ;
+ImplDecl        ::= "implement" GenericParams? Type ("for" Type)? WhereClause? ":" NEWLINE INDENT ((DocComment | Comment | Attribute)* ("type" IDENT "=" Type NEWLINE | FunctionDecl) | NEWLINE)+ DEDENT ;
 
-Block           ::= NEWLINE INDENT Statement+ DEDENT ;
+Block           ::= NEWLINE INDENT (Statement | Comment | RawRustBlock)+ DEDENT ;
 
 Statement       ::= LetStmt
+                  | LetElseStmt
                   | ReturnStmt
+                  | IfLetStmt
                   | IfStmt
+                  | WhileLetStmt
                   | WhileStmt
                   | LoopStmt
                   | ForStmt
@@ -57,8 +72,11 @@ Statement       ::= LetStmt
                   | AssignOrExprStmt ;
 
 LetStmt         ::= "let" "mutable"? PatternOrTuple (":" Type)? "=" Expr NEWLINE ;
+LetElseStmt     ::= "let" Pattern "=" Expr "else" ":" Block ;
 ReturnStmt      ::= "return" Expr? NEWLINE ;
+IfLetStmt       ::= "if" "let" Pattern "=" Expr ":" Block ("else" ":" Block)? ;
 IfStmt          ::= "if" Expr ":" Block ("elif" Expr ":" Block)* ("else" ":" Block)? ;
+WhileLetStmt    ::= "while" "let" Pattern "=" Expr ":" Block ;
 WhileStmt       ::= "while" Expr ":" Block ;
 LoopStmt        ::= "loop" ":" Block ;
 ForStmt         ::= "for" PatternOrTuple "in" Expr ":" Block ;
@@ -67,6 +85,7 @@ MatchArm        ::= "case" Pattern ("if" Expr)? ":" Block ;
 AssignOrExprStmt::= Expr ( ("=" | "+=" | "-=" | "*=" | "/=") Expr )? NEWLINE ;
 
 Type            ::= INT | "true" | "false"
+                  | "lifetime" IDENT
                   | "dynamic" Type
                   | "borrow" ("lifetime" IDENT)? "mutable"? Type
                   | "(" (Type ("," Type)* ","?)? ")"
@@ -78,12 +97,14 @@ TypeList        ::= Type ("," Type)* ","? ;
 Path            ::= IDENT ( ("." | "::") IDENT )* ;
 
 PatternOrTuple  ::= Pattern ("," Pattern)* ","? ;
-Pattern         ::= "_"
+Pattern         ::= PatternAtom ("|" PatternAtom)* ;
+PatternAtom     ::= "_"
                   | "mutable" IDENT
-                  | IDENT ( PathSuffix? "(" PatternList? ")" | PathSuffix )?
+                  | IDENT ( PathSuffix? "(" PatternList? ")" | PathSuffix? "{" StructPatternFields? "}" | PathSuffix )?
                   | "(" PatternList? ")"
                   | "-"? (INT | FLOAT)
                   | STRING | CHAR | "true" | "false" ;
+StructPatternFields ::= (IDENT (":" Pattern)? ("," IDENT (":" Pattern)?)* ","? ("..")? | "..") ;
 PathSuffix      ::= (("." | "::") IDENT)+ ;
 PatternList     ::= Pattern ("," Pattern)* ","? ;
 
@@ -95,7 +116,8 @@ RangeExpr       ::= AddExpr ( (".." | "..=") AddExpr )* ;
 AddExpr         ::= MulExpr ( ("+" | "-") MulExpr )* ;
 MulExpr         ::= UnaryExpr ( ("*" | "/" | "%") UnaryExpr )* ;
 UnaryExpr       ::= ("-" | "not" | "*" | "borrow" "mutable"? | "try" | "await") UnaryExpr | PostfixExpr ;
-PostfixExpr     ::= PrimaryExpr ( CallSuffix | GenericCallSuffix | "." (IDENT | INT) | "[" Expr "]" | "?" )* ;
+PostfixExpr     ::= PrimaryExpr ( CallSuffix | GenericCallSuffix | MacroArgs | "." (IDENT | INT) | "[" Expr "]" | "?" )* ;
+MacroArgs       ::= "!" ("(" ... ")" | "[" ... "]" | "{" ... "}") ;
 CallSuffix      ::= "(" ArgList? ")" ;
 GenericCallSuffix ::= "[" TypeList "]" "(" ArgList? ")" ;
 ArgList         ::= Expr ("," Expr)* ","? ;
