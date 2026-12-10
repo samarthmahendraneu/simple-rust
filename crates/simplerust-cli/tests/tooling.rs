@@ -385,7 +385,7 @@ fn editor_bundles_and_grammars_are_valid_and_synced() {
     ))
     .expect("jetbrains Comments.tmPreferences");
 
-    assert!(vscode_pkg.contains("\"version\": \"0.6.0\""));
+    assert!(vscode_pkg.contains("\"version\": \"0.7.0\""));
     for tm in [&vscode_tm, &jb_tm] {
         assert!(tm.contains("\"scopeName\": \"source.simplerust\""));
         assert!(tm.contains("variable.language.self.simplerust"));
@@ -844,4 +844,98 @@ public function main():
         .expect("run cargo extra feature");
     assert!(run_extra.status.success());
     assert_eq!(String::from_utf8_lossy(&run_extra.stdout), "feat=77\n");
+}
+
+#[test]
+fn lsp_v07_signature_help_references_rename_code_action_and_rustc_didsave() {
+    let work = TempDir::new("lsp_v07").expect("temp dir");
+    let lib_sr = work.path.join("mathlib.sr");
+    let main_sr = work.path.join("app.sr");
+    let err_sr = work.path.join("bad_types.sr");
+
+    std::fs::write(
+        &lib_sr,
+        "public function scale(val: Int32, factor: Int32) -> Int32:\n    return val * factor\n",
+    )
+    .expect("write mathlib");
+    let app_src = "module mathlib\n\nfunction compute(x: Int32, y: Int32) -> Int32:\n    return scale(x, y)\n\npublic function main():\n  print(\"{}\", compute(2, 3))\n";
+    std::fs::write(&main_sr, app_src).expect("write app");
+    let bad_src = "public function main():\n    let n: Int32 = \"not_an_int\"\n";
+    std::fs::write(&err_sr, bad_src).expect("write bad_types");
+
+    let app_uri = format!("file://{}", main_sr.display());
+    let err_uri = format!("file://{}", err_sr.display());
+    let app_json = serde_escape_for_test(app_src);
+    let bad_json = serde_escape_for_test(bad_src);
+
+    let mut input = Vec::new();
+    let msgs = vec![
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#.to_string(),
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"{app_uri}","text":"{app_json}"}}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":2,"method":"textDocument/signatureHelp","params":{{"textDocument":{{"uri":"{app_uri}"}},"position":{{"line":6,"character":25}}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":3,"method":"textDocument/references","params":{{"textDocument":{{"uri":"{app_uri}"}},"position":{{"line":2,"character":11}}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":4,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"{app_uri}"}},"position":{{"line":2,"character":11}},"newName":"eval_score"}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":5,"method":"textDocument/rename","params":{{"textDocument":{{"uri":"{app_uri}"}},"position":{{"line":2,"character":11}},"newName":"function"}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","id":6,"method":"textDocument/codeAction","params":{{"textDocument":{{"uri":"{app_uri}"}}}}}}"#
+        ),
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"textDocument/didSave","params":{{"textDocument":{{"uri":"{err_uri}"}},"text":"{bad_json}"}}}}"#
+        ),
+        r#"{"jsonrpc":"2.0","id":7,"method":"shutdown"}"#.to_string(),
+        r#"{"jsonrpc":"2.0","method":"exit"}"#.to_string(),
+    ];
+
+    for m in &msgs {
+        write_lsp_frame(&mut input, m).expect("write frame");
+    }
+
+    let mut reader = BufReader::new(Cursor::new(input));
+    let mut output = Vec::new();
+    handle_lsp_io(&mut reader, &mut output).expect("handle lsp");
+
+    let mut out_reader = BufReader::new(Cursor::new(output));
+    let mut frames = Vec::new();
+    while let Some(frame) = read_lsp_frame(&mut out_reader).expect("read frame") {
+        frames.push(frame);
+    }
+
+    let joined = frames.join("\n");
+    assert!(joined.contains("\"signatureHelpProvider\""));
+    assert!(joined.contains("\"referencesProvider\":true"));
+    assert!(joined.contains("\"renameProvider\":true"));
+    assert!(joined.contains("\"codeActionProvider\":true"));
+    // signatureHelp at compute(2, 3) activeParameter 1
+    assert!(joined.contains("function compute(x: Int32, y: Int32) -> Int32"));
+    assert!(joined.contains("\"activeParameter\":1"));
+    // rename ok + keyword rename rejected with -32602
+    assert!(joined.contains("\"newText\":\"eval_score\""));
+    assert!(joined.contains("-32602"));
+    // codeAction quick-fix format
+    assert!(joined.contains("Format SimpleRust document"));
+    // didSave triggers rustc diagnostic on bad_types.sr
+    assert!(joined.contains("simplerust (rustc)"));
+}
+
+fn serde_escape_for_test(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c => out.push(c),
+        }
+    }
+    out
 }

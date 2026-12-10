@@ -92,8 +92,8 @@ Eliminate vendor/syntax lock-in and guarantee 100% compatibility with upstream R
 
 ### Phase 10 — Enterprise Readiness & 1.0 GA (`v0.7.0` → `v1.0.0`)
 
-- **v0.7.0 — Semantic LSP & Rust-Analyzer Bridge**
-  - [ ] Type-on-hover, go-to-definition, signature help, and completions in `simplerust lsp` backed by `SourceMap` + `rustc`/`rust-analyzer` metadata
+- **v0.7.0 — Rich Semantic LSP & Type-Check Diagnostics *(Complete)***
+  - [x] Full formatted signatures (`hover`), `signatureHelp`, cross-module `references`, validated `rename`, `codeAction`, and `didSave` source-mapped `rustc` diagnostics in `simplerust lsp`
 - **v0.8.0 — Source-Mapped Debugging & Column-Accurate Spans**
   - [ ] Column-accurate `SourceMap` mappings for diagnostics and DWARF/source-map debugging support in VS Code / LLDB / RustRover
 - **v0.9.0 — Scale Verification & Security Hardening**

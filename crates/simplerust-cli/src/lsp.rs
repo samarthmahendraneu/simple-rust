@@ -3,7 +3,9 @@ use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 
-use simplerust_ast::{ItemKind, Param, Pattern, PatternKind, Program, Stmt, StmtKind};
+use simplerust_ast::{
+    ItemKind, Param, Pattern, PatternKind, Program, Stmt, StmtKind, Type, TypeKind,
+};
 use simplerust_diagnostics::{Diagnostic, Severity, SourceFile};
 use simplerust_format::format_source;
 use simplerust_lexer::lex;
@@ -304,10 +306,42 @@ struct SymbolEntry {
     kind: u8,
     detail: String,
     docs: String,
+    params: Vec<String>,
     line: usize,
     col: usize,
     end_line: usize,
     end_col: usize,
+}
+
+impl SymbolEntry {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        name: String,
+        kind: u8,
+        detail: String,
+        docs: String,
+        line: usize,
+        col: usize,
+        end_line: usize,
+        end_col: usize,
+    ) -> Self {
+        Self {
+            name,
+            kind,
+            detail,
+            docs,
+            params: Vec::new(),
+            line,
+            col,
+            end_line,
+            end_col,
+        }
+    }
+
+    fn with_params(mut self, params: Vec<String>) -> Self {
+        self.params = params;
+        self
+    }
 }
 
 /// Runs the SimpleRust Language Server over stdin/stdout using LSP JSON-RPC 2.0.
@@ -378,7 +412,7 @@ fn handle_lsp_io_inner(reader: &mut dyn BufRead, writer: &mut dyn Write) -> io::
                 if let Some(req_id) = id {
                     let version = env!("CARGO_PKG_VERSION");
                     let result = format!(
-                        r#"{{"capabilities":{{"textDocumentSync":{{"openClose":true,"change":1,"save":true}},"documentFormattingProvider":true,"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"completionProvider":{{"triggerCharacters":[".",":"]}}}},"serverInfo":{{"name":"simplerust-lsp","version":"{version}"}}}}"#
+                        r#"{{"capabilities":{{"textDocumentSync":{{"openClose":true,"change":1,"save":true}},"documentFormattingProvider":true,"hoverProvider":true,"definitionProvider":true,"documentSymbolProvider":true,"referencesProvider":true,"renameProvider":true,"codeActionProvider":true,"signatureHelpProvider":{{"triggerCharacters":["(",","]}},"completionProvider":{{"triggerCharacters":[".",":"]}}}},"serverInfo":{{"name":"simplerust-lsp","version":"{version}"}}}}"#
                     );
                     let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
                     write_lsp_frame(writer, &resp)?;
@@ -455,9 +489,9 @@ fn handle_lsp_io_inner(reader: &mut dyn BufRead, writer: &mut dyn Write) -> io::
                         if docs.contains_key(uri) || docs.len() < MAX_OPEN_DOCS {
                             docs.insert(uri.to_string(), text.to_string());
                         }
-                        publish_diagnostics(writer, uri, text)?;
+                        publish_save_diagnostics(writer, uri, text)?;
                     } else if let Some(src) = docs.get(uri) {
-                        publish_diagnostics(writer, uri, src)?;
+                        publish_save_diagnostics(writer, uri, src)?;
                     }
                 }
             }
@@ -504,6 +538,41 @@ fn handle_lsp_io_inner(reader: &mut dyn BufRead, writer: &mut dyn Write) -> io::
             "textDocument/completion" => {
                 if let Some(req_id) = id {
                     let result = handle_completion(&docs, params);
+                    let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
+                    write_lsp_frame(writer, &resp)?;
+                }
+            }
+            "textDocument/signatureHelp" => {
+                if let Some(req_id) = id {
+                    let result = handle_signature_help(&docs, params);
+                    let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
+                    write_lsp_frame(writer, &resp)?;
+                }
+            }
+            "textDocument/references" => {
+                if let Some(req_id) = id {
+                    let result = handle_references(&docs, params);
+                    let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
+                    write_lsp_frame(writer, &resp)?;
+                }
+            }
+            "textDocument/rename" => {
+                if let Some(req_id) = id {
+                    let resp = match handle_rename(&docs, params) {
+                        Ok(result) => {
+                            format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#)
+                        }
+                        Err((code, msg)) => format!(
+                            r#"{{"jsonrpc":"2.0","id":{req_id},"error":{{"code":{code},"message":"{}"}}}}"#,
+                            json_escape(msg)
+                        ),
+                    };
+                    write_lsp_frame(writer, &resp)?;
+                }
+            }
+            "textDocument/codeAction" => {
+                if let Some(req_id) = id {
+                    let result = handle_code_action(&docs, params);
                     let resp = format!(r#"{{"jsonrpc":"2.0","id":{req_id},"result":{result}}}"#);
                     write_lsp_frame(writer, &resp)?;
                 }
@@ -566,6 +635,109 @@ fn build_symbol_index(src: &str) -> Vec<SymbolEntry> {
     collect_program_symbols(src, &program)
 }
 
+fn format_lsp_type(ty: &Type) -> String {
+    match &ty.kind {
+        TypeKind::Named {
+            path,
+            args,
+            assoc_args,
+        } => {
+            let base = path.join(".");
+            let mut rendered: Vec<String> = args.iter().map(format_lsp_type).collect();
+            for (n, t) in assoc_args {
+                rendered.push(format!("{n} = {}", format_lsp_type(t)));
+            }
+            if rendered.is_empty() {
+                base
+            } else {
+                format!("{base}[{}]", rendered.join(", "))
+            }
+        }
+        TypeKind::Borrow {
+            lifetime,
+            is_mutable,
+            inner,
+        } => {
+            let mut s = "borrow ".to_string();
+            if let Some(lt) = lifetime {
+                s.push_str(&format!("lifetime {lt} "));
+            }
+            if *is_mutable {
+                s.push_str("mutable ");
+            }
+            s.push_str(&format_lsp_type(inner));
+            s
+        }
+        TypeKind::Dynamic(inner) => format!("dynamic {}", format_lsp_type(inner)),
+        TypeKind::Lifetime(lt) => format!("lifetime {lt}"),
+        TypeKind::Slice(inner) => format!("[{}]", format_lsp_type(inner)),
+        TypeKind::Array { elem, .. } => format!("[{}; N]", format_lsp_type(elem)),
+        TypeKind::Tuple(items) => {
+            let parts: Vec<String> = items.iter().map(format_lsp_type).collect();
+            format!("({})", parts.join(", "))
+        }
+        TypeKind::FnTrait { name, params, ret } => {
+            let ps: Vec<String> = params.iter().map(format_lsp_type).collect();
+            match ret {
+                Some(rt) => format!("{name}({}) -> {}", ps.join(", "), format_lsp_type(rt)),
+                None => format!("{name}({})", ps.join(", ")),
+            }
+        }
+        TypeKind::ConstExpr(_) => "const".to_string(),
+        TypeKind::Unit => "()".to_string(),
+    }
+}
+
+fn format_lsp_param(p: &Param) -> String {
+    match p {
+        Param::SelfParam {
+            lifetime,
+            is_borrow,
+            is_mutable,
+            ..
+        } => {
+            let mut s = String::new();
+            if *is_borrow {
+                s.push_str("borrow ");
+            }
+            if let Some(lt) = lifetime {
+                s.push_str(&format!("lifetime {lt} "));
+            }
+            if *is_mutable {
+                s.push_str("mutable ");
+            }
+            s.push_str("self");
+            s
+        }
+        Param::Typed {
+            is_mutable,
+            name,
+            ty,
+            ..
+        } => {
+            if *is_mutable {
+                format!("mutable {name}: {}", format_lsp_type(ty))
+            } else {
+                format!("{name}: {}", format_lsp_type(ty))
+            }
+        }
+    }
+}
+
+fn format_fn_sig(
+    name: &str,
+    params: &[Param],
+    return_type: Option<&Type>,
+    kw: &str,
+) -> (String, Vec<String>) {
+    let param_strs: Vec<String> = params.iter().map(format_lsp_param).collect();
+    let ret = return_type
+        .map(|t| format!(" -> {}", format_lsp_type(t)))
+        .unwrap_or_default();
+    let sig = format!("{kw} {name}({}){ret}", param_strs.join(", "));
+    (sig, param_strs)
+}
+
 fn collect_program_symbols(src: &str, program: &Program) -> Vec<SymbolEntry> {
     let mut syms = Vec::new();
     for item in &program.items {
@@ -574,94 +746,112 @@ fn collect_program_symbols(src: &str, program: &Program) -> Vec<SymbolEntry> {
         let (el, ec) = byte_offset_to_utf16_pos(src, item.span.end);
         match &item.kind {
             ItemKind::Function(f) => {
-                syms.push(SymbolEntry {
-                    name: f.name.clone(),
-                    kind: 12, // Function
-                    detail: format!("function {}(...)", f.name),
-                    docs,
-                    line: sl,
-                    col: sc,
-                    end_line: el,
-                    end_col: ec,
-                });
+                let (sig, param_strs) =
+                    format_fn_sig(&f.name, &f.params, f.return_type.as_ref(), "function");
+                syms.push(
+                    SymbolEntry::new(f.name.clone(), 12, sig, docs, sl, sc, el, ec)
+                        .with_params(param_strs),
+                );
                 collect_param_and_stmt_symbols(src, &f.params, &f.body, &mut syms);
             }
             ItemKind::Struct(s) => {
-                syms.push(SymbolEntry {
-                    name: s.name.clone(),
-                    kind: 23, // Struct
-                    detail: format!("struct {}", s.name),
+                let field_preview: Vec<String> = s
+                    .fields
+                    .iter()
+                    .map(|f| format!("{}: {}", f.name, format_lsp_type(&f.ty)))
+                    .collect();
+                let detail = if s.is_tuple {
+                    let tf: Vec<String> = s
+                        .tuple_fields
+                        .iter()
+                        .map(|t| format_lsp_type(&t.ty))
+                        .collect();
+                    format!("struct {}({})", s.name, tf.join(", "))
+                } else if field_preview.is_empty() {
+                    format!("struct {}", s.name)
+                } else {
+                    format!("struct {} {{ {} }}", s.name, field_preview.join(", "))
+                };
+                syms.push(SymbolEntry::new(
+                    s.name.clone(),
+                    23,
+                    detail,
                     docs,
-                    line: sl,
-                    col: sc,
-                    end_line: el,
-                    end_col: ec,
-                });
+                    sl,
+                    sc,
+                    el,
+                    ec,
+                ));
                 for field in &s.fields {
                     let (fl, fc) = byte_offset_to_utf16_pos(src, field.span.start);
                     let (fel, fec) = byte_offset_to_utf16_pos(src, field.span.end);
-                    syms.push(SymbolEntry {
-                        name: field.name.clone(),
-                        kind: 8, // Field
-                        detail: format!("{}.{}", s.name, field.name),
-                        docs: field.doc_comments.join("\n"),
-                        line: fl,
-                        col: fc,
-                        end_line: fel,
-                        end_col: fec,
-                    });
+                    syms.push(SymbolEntry::new(
+                        field.name.clone(),
+                        8,
+                        format!("{}.{}: {}", s.name, field.name, format_lsp_type(&field.ty)),
+                        field.doc_comments.join("\n"),
+                        fl,
+                        fc,
+                        fel,
+                        fec,
+                    ));
                 }
             }
             ItemKind::Enum(e) => {
-                syms.push(SymbolEntry {
-                    name: e.name.clone(),
-                    kind: 10, // Enum
-                    detail: format!("enum {}", e.name),
+                syms.push(SymbolEntry::new(
+                    e.name.clone(),
+                    10,
+                    format!("enum {}", e.name),
                     docs,
-                    line: sl,
-                    col: sc,
-                    end_line: el,
-                    end_col: ec,
-                });
+                    sl,
+                    sc,
+                    el,
+                    ec,
+                ));
                 for var in &e.variants {
                     let (vl, vc) = byte_offset_to_utf16_pos(src, var.span.start);
                     let (vel, vec) = byte_offset_to_utf16_pos(src, var.span.end);
-                    syms.push(SymbolEntry {
-                        name: var.name.clone(),
-                        kind: 22, // EnumMember
-                        detail: format!("{}.{}", e.name, var.name),
-                        docs: var.doc_comments.join("\n"),
-                        line: vl,
-                        col: vc,
-                        end_line: vel,
-                        end_col: vec,
-                    });
+                    syms.push(SymbolEntry::new(
+                        var.name.clone(),
+                        22,
+                        format!("{}.{}", e.name, var.name),
+                        var.doc_comments.join("\n"),
+                        vl,
+                        vc,
+                        vel,
+                        vec,
+                    ));
                 }
             }
             ItemKind::Trait(t) => {
-                syms.push(SymbolEntry {
-                    name: t.name.clone(),
-                    kind: 11, // Interface
-                    detail: format!("trait {}", t.name),
+                syms.push(SymbolEntry::new(
+                    t.name.clone(),
+                    11,
+                    format!("trait {}", t.name),
                     docs,
-                    line: sl,
-                    col: sc,
-                    end_line: el,
-                    end_col: ec,
-                });
+                    sl,
+                    sc,
+                    el,
+                    ec,
+                ));
                 for m in &t.methods {
                     let (ml, mc) = byte_offset_to_utf16_pos(src, m.span.start);
                     let (mel, mec) = byte_offset_to_utf16_pos(src, m.span.end);
-                    syms.push(SymbolEntry {
-                        name: m.name.clone(),
-                        kind: 6, // Method
-                        detail: format!("{}.{}()", t.name, m.name),
-                        docs: m.doc_comments.join("\n"),
-                        line: ml,
-                        col: mc,
-                        end_line: mel,
-                        end_col: mec,
-                    });
+                    let (sig, pstrs) =
+                        format_fn_sig(&m.name, &m.params, m.return_type.as_ref(), "function");
+                    syms.push(
+                        SymbolEntry::new(
+                            m.name.clone(),
+                            6,
+                            format!("{}: {sig}", t.name),
+                            m.doc_comments.join("\n"),
+                            ml,
+                            mc,
+                            mel,
+                            mec,
+                        )
+                        .with_params(pstrs),
+                    );
                 }
             }
             ItemKind::Impl(im) => {
@@ -669,67 +859,72 @@ fn collect_program_symbols(src: &str, program: &Program) -> Vec<SymbolEntry> {
                     if let ItemKind::Function(f) = &m_item.kind {
                         let (ml, mc) = byte_offset_to_utf16_pos(src, f.span.start);
                         let (mel, mec) = byte_offset_to_utf16_pos(src, f.span.end);
-                        syms.push(SymbolEntry {
-                            name: f.name.clone(),
-                            kind: 6, // Method
-                            detail: format!("method {}(...)", f.name),
-                            docs: m_item.doc_comments.join("\n"),
-                            line: ml,
-                            col: mc,
-                            end_line: mel,
-                            end_col: mec,
-                        });
+                        let (sig, pstrs) =
+                            format_fn_sig(&f.name, &f.params, f.return_type.as_ref(), "method");
+                        syms.push(
+                            SymbolEntry::new(
+                                f.name.clone(),
+                                6,
+                                sig,
+                                m_item.doc_comments.join("\n"),
+                                ml,
+                                mc,
+                                mel,
+                                mec,
+                            )
+                            .with_params(pstrs),
+                        );
                         collect_param_and_stmt_symbols(src, &f.params, &f.body, &mut syms);
                     }
                 }
             }
             ItemKind::Const(c) => {
-                syms.push(SymbolEntry {
-                    name: c.name.clone(),
-                    kind: 14, // Constant
-                    detail: format!("const {}", c.name),
+                syms.push(SymbolEntry::new(
+                    c.name.clone(),
+                    14,
+                    format!("const {}: {}", c.name, format_lsp_type(&c.ty)),
                     docs,
-                    line: sl,
-                    col: sc,
-                    end_line: el,
-                    end_col: ec,
-                });
+                    sl,
+                    sc,
+                    el,
+                    ec,
+                ));
             }
             ItemKind::Static(s) => {
-                syms.push(SymbolEntry {
-                    name: s.name.clone(),
-                    kind: 13, // Variable
-                    detail: format!("static {}", s.name),
+                syms.push(SymbolEntry::new(
+                    s.name.clone(),
+                    13,
+                    format!("static {}: {}", s.name, format_lsp_type(&s.ty)),
                     docs,
-                    line: sl,
-                    col: sc,
-                    end_line: el,
-                    end_col: ec,
-                });
+                    sl,
+                    sc,
+                    el,
+                    ec,
+                ));
             }
             ItemKind::Module(m) => {
-                syms.push(SymbolEntry {
-                    name: m.name.clone(),
-                    kind: 2, // Module
-                    detail: format!("module {}", m.name),
+                syms.push(SymbolEntry::new(
+                    m.name.clone(),
+                    2,
+                    format!("module {}", m.name),
                     docs,
-                    line: sl,
-                    col: sc,
-                    end_line: el,
-                    end_col: ec,
-                });
+                    sl,
+                    sc,
+                    el,
+                    ec,
+                ));
             }
             ItemKind::MacroDef(md) => {
-                syms.push(SymbolEntry {
-                    name: md.name.clone(),
-                    kind: 12,
-                    detail: format!("macro {}", md.name),
+                syms.push(SymbolEntry::new(
+                    md.name.clone(),
+                    12,
+                    format!("macro {}", md.name),
                     docs,
-                    line: sl,
-                    col: sc,
-                    end_line: el,
-                    end_col: ec,
-                });
+                    sl,
+                    sc,
+                    el,
+                    ec,
+                ));
             }
             ItemKind::Import(_)
             | ItemKind::ExternBlock(_)
@@ -747,19 +942,19 @@ fn collect_param_and_stmt_symbols(
     syms: &mut Vec<SymbolEntry>,
 ) {
     for p in params {
-        if let Param::Typed { name, span, .. } = p {
+        if let Param::Typed { name, ty, span, .. } = p {
             let (sl, sc) = byte_offset_to_utf16_pos(src, span.start);
             let (el, ec) = byte_offset_to_utf16_pos(src, span.end);
-            syms.push(SymbolEntry {
-                name: name.clone(),
-                kind: 13,
-                detail: format!("parameter {name}"),
-                docs: String::new(),
-                line: sl,
-                col: sc,
-                end_line: el,
-                end_col: ec,
-            });
+            syms.push(SymbolEntry::new(
+                name.clone(),
+                13,
+                format!("parameter {name}: {}", format_lsp_type(ty)),
+                String::new(),
+                sl,
+                sc,
+                el,
+                ec,
+            ));
         }
     }
     for stmt in body {
@@ -813,16 +1008,16 @@ fn collect_pattern_vars(src: &str, pat: &Pattern, syms: &mut Vec<SymbolEntry>) {
     let (el, ec) = byte_offset_to_utf16_pos(src, pat.span.end);
     match &pat.kind {
         PatternKind::Ident { name, .. } => {
-            syms.push(SymbolEntry {
-                name: name.clone(),
-                kind: 13,
-                detail: format!("let {name}"),
-                docs: String::new(),
-                line: sl,
-                col: sc,
-                end_line: el,
-                end_col: ec,
-            });
+            syms.push(SymbolEntry::new(
+                name.clone(),
+                13,
+                format!("let {name}"),
+                String::new(),
+                sl,
+                sc,
+                el,
+                ec,
+            ));
         }
         PatternKind::Tuple(items) | PatternKind::Or(items) => {
             for p in items {
@@ -838,16 +1033,16 @@ fn collect_pattern_vars(src: &str, pat: &Pattern, syms: &mut Vec<SymbolEntry>) {
             for (name, sub) in fields {
                 match sub {
                     Some(p) => collect_pattern_vars(src, p, syms),
-                    None => syms.push(SymbolEntry {
-                        name: name.clone(),
-                        kind: 13,
-                        detail: format!("let {name}"),
-                        docs: String::new(),
-                        line: sl,
-                        col: sc,
-                        end_line: el,
-                        end_col: ec,
-                    }),
+                    None => syms.push(SymbolEntry::new(
+                        name.clone(),
+                        13,
+                        format!("let {name}"),
+                        String::new(),
+                        sl,
+                        sc,
+                        el,
+                        ec,
+                    )),
                 }
             }
         }
@@ -1098,6 +1293,306 @@ fn handle_completion(docs: &HashMap<String, String>, params: Option<&JsonValue>)
     format!("[{}]", items.join(","))
 }
 
+fn find_enclosing_call_and_param(src: &str, byte_pos: usize) -> Option<(String, usize)> {
+    let prefix = src.get(..byte_pos.min(src.len()))?;
+    let bytes = prefix.as_bytes();
+    let mut depth = 0i32;
+    let mut active_param = 0usize;
+    let mut open_paren_idx: Option<usize> = None;
+
+    let mut i = bytes.len();
+    while i > 0 {
+        i -= 1;
+        match bytes[i] {
+            b')' | b']' => depth += 1,
+            b'(' => {
+                if depth == 0 {
+                    open_paren_idx = Some(i);
+                    break;
+                }
+                depth -= 1;
+            }
+            b'[' => depth -= 1,
+            b',' if depth == 0 => active_param += 1,
+            _ => {}
+        }
+    }
+    let paren = open_paren_idx?;
+    let mut end = paren;
+    while end > 0 && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+        start -= 1;
+    }
+    if start < end {
+        Some((prefix[start..end].to_string(), active_param))
+    } else {
+        None
+    }
+}
+
+fn handle_signature_help(docs: &HashMap<String, String>, params: Option<&JsonValue>) -> String {
+    let Some((uri, line, ch)) = extract_uri_and_pos(params) else {
+        return "null".to_string();
+    };
+    let Some(src) = docs.get(uri) else {
+        return "null".to_string();
+    };
+    let Some(byte_pos) = utf16_pos_to_byte(src, line, ch) else {
+        return "null".to_string();
+    };
+    let Some((callee, active_param)) = find_enclosing_call_and_param(src, byte_pos) else {
+        return "null".to_string();
+    };
+    let syms = build_symbol_index(src);
+    let found = syms
+        .into_iter()
+        .find(|s| s.name == callee && matches!(s.kind, 12 | 6));
+    let Some(sym) = found else {
+        return "null".to_string();
+    };
+    let param_objs: Vec<String> = sym
+        .params
+        .iter()
+        .map(|p| format!(r#"{{"label":"{}"}}"#, json_escape(p)))
+        .collect();
+    let clamped_param = if sym.params.is_empty() {
+        0
+    } else {
+        active_param.min(sym.params.len() - 1)
+    };
+    format!(
+        r#"{{"signatures":[{{"label":"{}","parameters":[{}]}}],"activeSignature":0,"activeParameter":{clamped_param}}}"#,
+        json_escape(&sym.detail),
+        param_objs.join(",")
+    )
+}
+
+fn find_word_occurrences_utf16(src: &str, word: &str) -> Vec<(usize, usize, usize, usize)> {
+    if word.is_empty() {
+        return Vec::new();
+    }
+    let bytes = src.as_bytes();
+    let mut ranges = Vec::new();
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if in_str {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_str = true;
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'#' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            if &src[start..i] == word {
+                let (sl, sc) = byte_offset_to_utf16_pos(src, start);
+                let (el, ec) = byte_offset_to_utf16_pos(src, i);
+                ranges.push((sl, sc, el, ec));
+            }
+            continue;
+        }
+        i += 1;
+    }
+    ranges
+}
+
+fn collect_workspace_sr_files(uri: &str, src: &str) -> Vec<(String, String)> {
+    let mut files = vec![(uri.to_string(), src.to_string())];
+    let syms = build_symbol_index(src);
+    if let Some(file_path) = uri_to_path(uri) {
+        if let Some(parent) = file_path.parent() {
+            for sym in syms.iter().filter(|s| s.kind == 2) {
+                for cand in [
+                    parent.join(format!("{}.sr", sym.name)),
+                    parent.join(&sym.name).join("mod.sr"),
+                ] {
+                    if let Ok(mod_src) = fs::read_to_string(&cand) {
+                        files.push((path_to_uri(&cand), mod_src));
+                    }
+                }
+            }
+        }
+    }
+    files
+}
+
+fn handle_references(docs: &HashMap<String, String>, params: Option<&JsonValue>) -> String {
+    let Some((uri, line, ch)) = extract_uri_and_pos(params) else {
+        return "[]".to_string();
+    };
+    let Some(src) = docs.get(uri) else {
+        return "[]".to_string();
+    };
+    let Some(word) = word_at_utf16_pos(src, line, ch) else {
+        return "[]".to_string();
+    };
+    let mut locs = Vec::new();
+    for (f_uri, f_src) in collect_workspace_sr_files(uri, src) {
+        let u_esc = json_escape(&f_uri);
+        for (sl, sc, el, ec) in find_word_occurrences_utf16(&f_src, &word) {
+            locs.push(format!(
+                r#"{{"uri":"{u_esc}","range":{{"start":{{"line":{sl},"character":{sc}}},"end":{{"line":{el},"character":{ec}}}}}}}"#
+            ));
+        }
+    }
+    format!("[{}]", locs.join(","))
+}
+
+fn is_valid_sr_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    !matches!(
+        name,
+        "public"
+            | "function"
+            | "let"
+            | "mutable"
+            | "borrow"
+            | "lifetime"
+            | "import"
+            | "module"
+            | "as"
+            | "struct"
+            | "enum"
+            | "implement"
+            | "trait"
+            | "type"
+            | "return"
+            | "if"
+            | "elif"
+            | "else"
+            | "while"
+            | "for"
+            | "in"
+            | "loop"
+            | "break"
+            | "continue"
+            | "match"
+            | "case"
+            | "try"
+            | "dynamic"
+            | "lambda"
+            | "move"
+            | "async"
+            | "await"
+            | "unsafe"
+            | "const"
+            | "extern"
+            | "static"
+            | "where"
+            | "macro"
+            | "and"
+            | "or"
+            | "not"
+            | "true"
+            | "false"
+            | "pass"
+    )
+}
+
+fn handle_rename(
+    docs: &HashMap<String, String>,
+    params: Option<&JsonValue>,
+) -> Result<String, (i32, &'static str)> {
+    let Some((uri, line, ch)) = extract_uri_and_pos(params) else {
+        return Ok("null".to_string());
+    };
+    let Some(new_name) = params
+        .and_then(|p| p.get("newName"))
+        .and_then(JsonValue::as_str)
+    else {
+        return Err((-32602, "missing newName parameter"));
+    };
+    if !is_valid_sr_ident(new_name) {
+        return Err((-32602, "newName must be a valid non-keyword identifier"));
+    }
+    let Some(src) = docs.get(uri) else {
+        return Ok("null".to_string());
+    };
+    let Some(word) = word_at_utf16_pos(src, line, ch) else {
+        return Ok("null".to_string());
+    };
+    let new_esc = json_escape(new_name);
+    let mut changes_entries = Vec::new();
+    for (f_uri, f_src) in collect_workspace_sr_files(uri, src) {
+        let edits: Vec<String> = find_word_occurrences_utf16(&f_src, &word)
+            .into_iter()
+            .map(|(sl, sc, el, ec)| {
+                format!(
+                    r#"{{"range":{{"start":{{"line":{sl},"character":{sc}}},"end":{{"line":{el},"character":{ec}}}}},"newText":"{new_esc}"}}"#
+                )
+            })
+            .collect();
+        if !edits.is_empty() {
+            changes_entries.push(format!(
+                r#""{}":[{}]"#,
+                json_escape(&f_uri),
+                edits.join(",")
+            ));
+        }
+    }
+    Ok(format!(
+        r#"{{"changes":{{{}}}}}"#,
+        changes_entries.join(",")
+    ))
+}
+
+fn handle_code_action(docs: &HashMap<String, String>, params: Option<&JsonValue>) -> String {
+    let Some(uri) = params
+        .and_then(|p| p.get("textDocument"))
+        .and_then(|td| td.get("uri"))
+        .and_then(JsonValue::as_str)
+    else {
+        return "[]".to_string();
+    };
+    let Some(src) = docs.get(uri) else {
+        return "[]".to_string();
+    };
+    let Ok(formatted) = format_source(src) else {
+        return "[]".to_string();
+    };
+    if formatted == *src {
+        return "[]".to_string();
+    }
+    let (end_line, end_char) = document_end_utf16(src);
+    format!(
+        r#"[{{"title":"Format SimpleRust document","kind":"source.fixAll","edit":{{"changes":{{"{}":[{{"range":{{"start":{{"line":0,"character":0}},"end":{{"line":{end_line},"character":{end_char}}}}},"newText":"{}"}}]}}}}}}]"#,
+        json_escape(uri),
+        json_escape(&formatted)
+    )
+}
+
 fn uri_to_path(uri: &str) -> Option<PathBuf> {
     uri.strip_prefix("file://").map(PathBuf::from)
 }
@@ -1208,6 +1703,63 @@ fn diagnostic_to_json(src: &str, err: &Diagnostic) -> String {
 }
 
 fn publish_diagnostics(writer: &mut dyn Write, uri: &str, text: &str) -> io::Result<()> {
+    let diags = collect_frontend_diags(uri, text);
+    let uri_esc = json_escape(uri);
+    let notif = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{{"uri":"{uri_esc}","diagnostics":[{}]}}}}"#,
+        diags.join(",")
+    );
+    write_lsp_frame(writer, &notif)
+}
+
+fn publish_save_diagnostics(writer: &mut dyn Write, uri: &str, text: &str) -> io::Result<()> {
+    let mut diags = collect_frontend_diags(uri, text);
+    if diags.is_empty() {
+        if let Some(path) = uri_to_path(uri).filter(|p| p.is_file()) {
+            if let Err(rustc_err) = crate::check_file(&path) {
+                for line in rustc_err.lines() {
+                    if let Some(msg) = line.strip_prefix("error") {
+                        let (l, c) = extract_diag_line_col(&rustc_err).unwrap_or((0, 0));
+                        diags.push(format!(
+                            r#"{{"range":{{"start":{{"line":{l},"character":{c}}},"end":{{"line":{l},"character":{}}}}},"severity":1,"source":"simplerust (rustc)","message":"{}"}}"#,
+                            c + 1,
+                            json_escape(&format!("error{msg}"))
+                        ));
+                        break;
+                    }
+                }
+                if diags.is_empty() {
+                    diags.push(format!(
+                        r#"{{"range":{{"start":{{"line":0,"character":0}},"end":{{"line":0,"character":1}}}},"severity":1,"source":"simplerust (rustc)","message":"{}"}}"#,
+                        json_escape(rustc_err.lines().next().unwrap_or(&rustc_err))
+                    ));
+                }
+            }
+        }
+    }
+    let uri_esc = json_escape(uri);
+    let notif = format!(
+        r#"{{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{{"uri":"{uri_esc}","diagnostics":[{}]}}}}"#,
+        diags.join(",")
+    );
+    write_lsp_frame(writer, &notif)
+}
+
+fn extract_diag_line_col(stderr: &str) -> Option<(usize, usize)> {
+    for line in stderr.lines() {
+        if let Some(after_arrow) = line.trim().strip_prefix("--> ") {
+            let mut parts = after_arrow.rsplitn(3, ':');
+            let col_s = parts.next()?;
+            let line_s = parts.next()?;
+            if let (Ok(l), Ok(c)) = (line_s.parse::<usize>(), col_s.parse::<usize>()) {
+                return Some((l.saturating_sub(1), c.saturating_sub(1)));
+            }
+        }
+    }
+    None
+}
+
+fn collect_frontend_diags(uri: &str, text: &str) -> Vec<String> {
     let _ = SourceFile::new(uri.to_string(), text.to_string());
     let mut diags = Vec::new();
     match lex(text) {
@@ -1224,13 +1776,7 @@ fn publish_diagnostics(writer: &mut dyn Write, uri: &str, text: &str) -> io::Res
             }
         }
     }
-
-    let uri_esc = json_escape(uri);
-    let notif = format!(
-        r#"{{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{{"uri":"{uri_esc}","diagnostics":[{}]}}}}"#,
-        diags.join(",")
-    );
-    write_lsp_frame(writer, &notif)
+    diags
 }
 
 fn read_bounded_header_line(reader: &mut dyn BufRead) -> io::Result<Option<String>> {

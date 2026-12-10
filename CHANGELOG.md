@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.0 (2026-12-09) — Rich Semantic LSP (`signatureHelp`, `references`, `rename`, `codeAction`)
+- **Semantic LSP Endpoints (`crates/simplerust-cli/src/lsp.rs`):** Added AST-backed formatted type/parameter signatures, `textDocument/signatureHelp` (active parameter tracking), `textDocument/references` (current + sibling `.sr` modules), `textDocument/rename` (with `-32602` keyword/identifier validation), and `textDocument/codeAction`.
+- **Type & Borrow Checking on `didSave`:** `textDocument/didSave` now invokes `check_file` for saved `.sr` files on disk and publishes source-mapped `rustc` diagnostics directly to IDE clients.
+
 ## 0.6.0 (2026-12-09) — 19/19 Full Rust Compatibility (`macro`, Async Runtime, Multi-`@cfg`)
 - **Native Declarative Macros (`macro <name>:`):** Added contextual `macro <name>:` block parsing/lowering to `macro_rules! <name> { ... }`, item-position macro invocations (`scale_by!(quad, 4)`), verbatim formatter preservation, and TextMate `macro` highlighting (`ADR-009`).
 - **Async Runtime Conformance & Differential Parity:** Added `17_async_await_runtime.sr` and differential `async_runtime.sr` vs `async_runtime.rs` executing `async function` + `await` end-to-end on stdlib `Future`/`Wake`.
