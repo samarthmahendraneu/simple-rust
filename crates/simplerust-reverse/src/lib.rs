@@ -723,6 +723,7 @@ fn convert_params(params_raw: &str) -> String {
     }
     split_top_level_commas(params_raw)
         .into_iter()
+        .filter(|raw| !raw.trim().is_empty())
         .map(|raw| {
             let p = raw.trim();
             if p == "&self" {
@@ -1890,60 +1891,101 @@ pub fn review_rust_diff(old_path: &Path, new_path: &Path) -> Result<String, Stri
 
 fn preprocess_rust_source(rust_src: &str) -> String {
     let without_block_comments = convert_block_comments_to_line_comments(rust_src);
-    let mut joined = Vec::new();
+    let mut joined: Vec<String> = Vec::new();
     let mut pending = String::new();
+    let mut pending_comments: Vec<String> = Vec::new();
     let mut paren_depth = 0usize;
     let mut bracket_depth = 0usize;
+
+    let flush_pending =
+        |joined: &mut Vec<String>, pending: &mut String, pending_comments: &mut Vec<String>| {
+            for c in pending_comments.drain(..) {
+                joined.push(c);
+            }
+            if !pending.is_empty() {
+                joined.push(std::mem::take(pending));
+            }
+        };
 
     for raw in without_block_comments.lines() {
         let trimmed = raw.trim();
         if pending.is_empty() {
-            if trimmed.starts_with("//") || trimmed.is_empty() {
+            if trimmed.is_empty() {
+                if !joined.last().is_some_and(String::is_empty) {
+                    joined.push(String::new());
+                }
+                continue;
+            }
+            if trimmed.starts_with("//") {
                 joined.push(raw.to_string());
                 continue;
             }
-            update_delims(trimmed, &mut paren_depth, &mut bracket_depth);
-            let needs_where_cont = (trimmed.starts_with("fn ")
-                || trimmed.starts_with("pub fn ")
-                || trimmed.starts_with("async fn ")
-                || trimmed.starts_with("pub async fn ")
-                || trimmed.starts_with("struct ")
-                || trimmed.starts_with("pub struct ")
-                || trimmed.starts_with("enum ")
-                || trimmed.starts_with("pub enum ")
-                || trimmed.starts_with("trait ")
-                || trimmed.starts_with("pub trait ")
-                || trimmed.starts_with("impl ")
-                || trimmed.starts_with("impl<"))
-                && !trimmed.ends_with('{')
-                && !trimmed.ends_with(';');
+            let (code_only, trailing) = split_trailing_comment(trimmed);
+            let code_trimmed = code_only.trim();
+            update_delims(code_trimmed, &mut paren_depth, &mut bracket_depth);
+            let needs_where_cont = (code_trimmed.starts_with("fn ")
+                || code_trimmed.starts_with("pub fn ")
+                || code_trimmed.starts_with("async fn ")
+                || code_trimmed.starts_with("pub async fn ")
+                || code_trimmed.starts_with("struct ")
+                || code_trimmed.starts_with("pub struct ")
+                || code_trimmed.starts_with("enum ")
+                || code_trimmed.starts_with("pub enum ")
+                || code_trimmed.starts_with("trait ")
+                || code_trimmed.starts_with("pub trait ")
+                || code_trimmed.starts_with("impl ")
+                || code_trimmed.starts_with("impl<"))
+                && !code_trimmed.ends_with('{')
+                && !code_trimmed.ends_with(';');
             if paren_depth > 0 || bracket_depth > 0 || needs_where_cont {
-                pending = raw.trim_end().to_string();
+                let indent_len = raw.len() - raw.trim_start().len();
+                let leading_ws = &raw[..indent_len];
+                pending = format!("{leading_ws}{code_trimmed}");
+                if let Some(c) = trailing {
+                    let c_trimmed = c.trim();
+                    if !c_trimmed.is_empty() {
+                        pending_comments.push(format!("{leading_ws}// {c_trimmed}"));
+                    }
+                }
             } else {
                 joined.push(raw.to_string());
             }
         } else if trimmed == "}" {
-            joined.push(std::mem::take(&mut pending));
+            flush_pending(&mut joined, &mut pending, &mut pending_comments);
             paren_depth = 0;
             bracket_depth = 0;
             joined.push(raw.to_string());
         } else {
-            update_delims(trimmed, &mut paren_depth, &mut bracket_depth);
-            if !trimmed.is_empty() {
+            let (code_only, trailing) = split_trailing_comment(trimmed);
+            let code_trimmed = code_only.trim();
+            update_delims(code_trimmed, &mut paren_depth, &mut bracket_depth);
+            if !code_trimmed.is_empty() {
                 pending.push(' ');
-                pending.push_str(trimmed);
+                pending.push_str(code_trimmed);
+            }
+            if let Some(c) = trailing {
+                let c_trimmed = c.trim();
+                if !c_trimmed.is_empty() {
+                    if paren_depth == 0
+                        && bracket_depth == 0
+                        && (code_trimmed.ends_with('{') || code_trimmed.ends_with(';'))
+                    {
+                        pending.push_str(" // ");
+                        pending.push_str(c_trimmed);
+                    } else {
+                        pending_comments.push(format!("// {c_trimmed}"));
+                    }
+                }
             }
             if paren_depth == 0
                 && bracket_depth == 0
-                && (trimmed.ends_with('{') || trimmed.ends_with(';'))
+                && (code_trimmed.ends_with('{') || code_trimmed.ends_with(';'))
             {
-                joined.push(std::mem::take(&mut pending));
+                flush_pending(&mut joined, &mut pending, &mut pending_comments);
             }
         }
     }
-    if !pending.is_empty() {
-        joined.push(pending);
-    }
+    flush_pending(&mut joined, &mut pending, &mut pending_comments);
     joined.join("\n")
 }
 
@@ -2087,8 +2129,17 @@ fn convert_const_or_static(rest: &str) -> String {
     }
 }
 
-/// Renders a git diff (`git diff --name-status`) of changed `.rs` files into readable SimpleRust unified hunks.
-pub fn review_git_diff(repo_dir: &Path, rev_range: Option<&str>) -> Result<String, String> {
+struct GitDiffEntry {
+    rel_path: String,
+    sr_path: String,
+    start_line: usize,
+    diff: String,
+}
+
+fn collect_git_diff_entries(
+    repo_dir: &Path,
+    rev_range: Option<&str>,
+) -> Result<Vec<GitDiffEntry>, String> {
     if let Some(rev) = rev_range {
         if rev.starts_with('-') || rev.contains('\0') {
             return Err("invalid git revision range".to_string());
@@ -2106,7 +2157,7 @@ pub fn review_git_diff(repo_dir: &Path, rev_range: Option<&str>) -> Result<Strin
         return Err(String::from_utf8_lossy(&out.stderr).into_owned());
     }
 
-    let mut sections = Vec::new();
+    let mut entries = Vec::new();
     let status_text = String::from_utf8_lossy(&out.stdout);
     let (old_rev, new_rev_opt) = match rev_range {
         Some(rev) => {
@@ -2148,18 +2199,108 @@ pub fn review_git_diff(repo_dir: &Path, rev_range: Option<&str>) -> Result<Strin
         let new_sr = convert_rust_to_simplerust(&new_rs)
             .unwrap_or_else(|_| format!("# [simplerust-reverse fallback]\n{new_rs}"));
         let sr_rel = rel.strip_suffix(".rs").unwrap_or(rel);
+        let sr_path = format!("{sr_rel}.sr");
         let diff = unified_diff(
-            &format!("a/{sr_rel}.sr"),
-            &format!("b/{sr_rel}.sr"),
+            &format!("a/{sr_path}"),
+            &format!("b/{sr_path}"),
             &old_sr,
             &new_sr,
             3,
         );
         if !diff.is_empty() {
-            sections.push(diff);
+            let start_line = parse_first_hunk_new_line(&diff).unwrap_or(1);
+            entries.push(GitDiffEntry {
+                rel_path: rel.to_string(),
+                sr_path,
+                start_line,
+                diff,
+            });
         }
     }
+    Ok(entries)
+}
+
+fn parse_first_hunk_new_line(diff: &str) -> Option<usize> {
+    for line in diff.lines() {
+        if let Some(after_plus) = line.strip_prefix("@@ ").and_then(|s| s.split('+').nth(1)) {
+            let num: String = after_plus
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(n) = num.parse::<usize>() {
+                return Some(n.max(1));
+            }
+        }
+    }
+    None
+}
+
+fn escape_json_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Renders a git diff (`git diff --name-status`) of changed `.rs` files into readable SimpleRust unified hunks.
+pub fn review_git_diff(repo_dir: &Path, rev_range: Option<&str>) -> Result<String, String> {
+    let entries = collect_git_diff_entries(repo_dir, rev_range)?;
+    let sections: Vec<String> = entries.into_iter().map(|e| e.diff).collect();
     Ok(sections.join("\n"))
+}
+
+/// Renders a git diff of `.rs` files as a PR-ready Markdown report with SimpleRust hunks.
+pub fn review_git_diff_markdown(
+    repo_dir: &Path,
+    rev_range: Option<&str>,
+) -> Result<String, String> {
+    let entries = collect_git_diff_entries(repo_dir, rev_range)?;
+    if entries.is_empty() {
+        return Ok("## SimpleRust PR Review\n\nNo changed `.rs` files found.\n".to_string());
+    }
+    let mut md = format!(
+        "## SimpleRust PR Review ({} Rust file(s))\n\n",
+        entries.len()
+    );
+    for entry in entries {
+        md.push_str(&format!(
+            "### `{}` → `{}`\n\n```diff\n{}```\n\n",
+            entry.rel_path, entry.sr_path, entry.diff
+        ));
+    }
+    Ok(md)
+}
+
+/// Renders a git diff of `.rs` files as a SARIF 2.1.0 report containing SimpleRust review views.
+pub fn review_git_diff_sarif(repo_dir: &Path, rev_range: Option<&str>) -> Result<String, String> {
+    let entries = collect_git_diff_entries(repo_dir, rev_range)?;
+    let results: Vec<String> = entries
+        .into_iter()
+        .map(|e| {
+            let msg = format!("SimpleRust PR review ({}):\n{}", e.sr_path, e.diff);
+            format!(
+                "{{\"ruleId\":\"SR-REVIEW-001\",\"level\":\"note\",\"message\":{{\"text\":\"{}\"}},\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":\"{}\"}},\"region\":{{\"startLine\":{}}}}}}}]}}",
+                escape_json_str(&msg),
+                escape_json_str(&e.rel_path),
+                e.start_line
+            )
+        })
+        .collect();
+    Ok(format!(
+        "{{\"$schema\":\"https://raw.githubusercontent.com/oasis-tcs/sarif-spec/main/sarif-2.1/schema/sarif-schema-2.1.0.json\",\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"simplerust\",\"informationUri\":\"https://github.com/samarthmahendraneu/simple-rust\",\"rules\":[{{\"id\":\"SR-REVIEW-001\",\"shortDescription\":{{\"text\":\"SimpleRust readable PR diff view\"}}}}]}}}},\"results\":[{}]}}]}}\n",
+        results.join(",")
+    ))
 }
 
 fn git_show_blob(repo_dir: &Path, rev: &str, rel_path: &str) -> Option<String> {
@@ -2291,5 +2432,26 @@ pub fn apply(f: &dyn Fn(i32) -> i32, items: Vec<&mut i32>) -> Result<(), &'stati
         assert!(unified_diff("a/main.sr", "b/main.sr", old, old, 3).is_empty());
         assert!(unified_diff("a/main.sr", "b/main.sr", "", "x\ny\n", 3).contains("@@ -0,0 +1,2 @@"));
         assert!(!unified_diff("a/main.sr", "b/main.sr", old, new, usize::MAX).is_empty());
+    }
+
+    #[test]
+    fn preserves_inline_comments_across_multiline_signatures_and_collapses_blanks() {
+        let rust = "\
+pub fn add_pair(
+    a: i32, // first operand
+    b: i32, // second operand
+) -> i32 {
+
+
+    let sum = a + b; // inline sum note
+    return sum;
+}
+";
+        let sr = convert_rust_to_simplerust(rust).expect("convert multiline inline comment");
+        assert!(sr.contains("# first operand"));
+        assert!(sr.contains("# second operand"));
+        assert!(sr.contains("public function add_pair(a: Int32, b: Int32) -> Int32:"));
+        assert!(sr.contains("let sum = a + b # inline sum note"));
+        assert!(!sr.contains("\n\n\n"));
     }
 }

@@ -6,8 +6,9 @@ use std::process::ExitCode;
 
 use simplerust_cli::{
     benchmark_pair, build_cargo_project_with_opts, build_file, check_file, convert_file,
-    eject_project_with_opts, format_file, lsp, migrate_dir, new_project, review_files, review_git,
-    roundtrip_check_file, run_file, symbolize_text, test_file, transpile_file_with_sourcemap,
+    eject_project_with_opts, format_file, lsp, migrate_dir, new_project, review_files,
+    review_git_with_format, roundtrip_check_file, run_file, symbolize_text, test_file,
+    transpile_file_with_sourcemap,
 };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -31,7 +32,8 @@ COMMANDS:
     new <project_name>                           Scaffold a new SimpleRust project
     convert <file.rs> [-o <out.sr>]              Convert Rust subset to SimpleRust
     migrate <src_dir> -o <dst_dir>               Recursively convert .rs files to .sr
-    review <file.rs> [<new.rs>] | --git [<rev>]  Render .rs file/diff/commit in SimpleRust
+    review <file.rs> [<new.rs>] | --git [<rev>] [--format diff|markdown|sarif]
+                                                 Render .rs file/diff/commit in SimpleRust
     eject <src_dir> -o <dst_dir> [--no-fmt] [--no-sourcemap]
                                                  Export standalone Rust/Cargo project
     symbolize <sourcemap.json> [<log_file>]      Remap Rust backtraces/logs to .sr lines
@@ -342,12 +344,28 @@ fn main() -> ExitCode {
         }
         "review" => {
             if args.len() >= 2 && args[1] == "--git" {
-                if args.len() > 3 {
-                    eprintln!("error: usage: simplerust review --git [<rev-range>]");
-                    return ExitCode::FAILURE;
+                let mut rev_range: Option<&str> = None;
+                let mut format = "diff";
+                let mut i = 2;
+                while i < args.len() {
+                    if args[i] == "--format" {
+                        if i + 1 >= args.len() {
+                            eprintln!("error: missing format after '--format'");
+                            return ExitCode::FAILURE;
+                        }
+                        format = args[i + 1].as_str();
+                        i += 2;
+                    } else if args[i].starts_with('-') || rev_range.is_some() {
+                        eprintln!(
+                            "error: usage: simplerust review --git [<rev-range>] [--format diff|markdown|sarif]"
+                        );
+                        return ExitCode::FAILURE;
+                    } else {
+                        rev_range = Some(args[i].as_str());
+                        i += 1;
+                    }
                 }
-                let rev_range = args.get(2).map(String::as_str);
-                match review_git(Path::new("."), rev_range) {
+                match review_git_with_format(Path::new("."), rev_range, format) {
                     Ok(rendered) => {
                         print!("{rendered}");
                         ExitCode::SUCCESS

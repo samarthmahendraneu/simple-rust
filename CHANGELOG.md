@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.0 (2026-12-09) — Inline Trivia, SARIF/Markdown PR Review & Proc-Macro Ecosystem
+- **Inline Comments & Multi-Line Signatures (`simplerust-reverse`):** Preserved inline comments cleanly across multi-line Rust signatures (hoisting intermediate parameter comments) and normalized consecutive blank lines.
+- **PR Review Formats (`review --git --format markdown|sarif`):** Added `review_git_diff_markdown` and `review_git_diff_sarif` (SARIF 2.1.0 JSON) in `simplerust-reverse` + `review_git_with_format` in `simplerust-cli`.
+- **Procedural Macro & Online Ecosystem Coverage:** Added offline mixed Cargo workspace verification for derive (`#[proc_macro_derive]`), attribute (`#[proc_macro_attribute]`), and function-like (`#[proc_macro]`) Rust procedural macros (`proc_macro_workspace_derive_attr_and_bang_work_offline`), plus `tests/ecosystem/serde_demo/` and `scripts/verify-online-ecosystem.sh` for `--online` CI runners.
+
 ## 0.4.0 (2026-12-09) — Tier-0 Service Readiness, Workspaces, Sourcemaps & Semantic LSP
 - **Core Tier-0 Rust Syntax & Escape Hatches (`ADR-008`):** Added `where` clauses (functions, structs, enums, traits, trait methods, `implement`), tuple structs (`struct Meters(Int32)`), `if let` / `while let` / `let ... else`, or-patterns (`1 | 2`), struct pattern destructuring (`Point { x, y: b, .. }`), module-level `const`/`static`, multi-item `extern "C":` FFI blocks, lifetime method receivers (`borrow lifetime a [mutable] self`), lifetime type arguments (`Holder[lifetime a]`), balanced macro calls (`ident!(...)`/`[...]`/`{...}`), explicit indented `rust:` raw blocks, and preserved `#` comments (`# SAFETY:` -> `// SAFETY:`).
 - **Concurrency Verification:** Verified `std.thread.spawn`, `Arc`, `Mutex`, and `std.sync.mpsc.channel` via conformance (`16_concurrency_threads_channels.sr`) and differential (`concurrency.sr` vs `concurrency.rs`) tests.

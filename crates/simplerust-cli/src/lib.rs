@@ -14,8 +14,8 @@ use simplerust_format::format_source;
 use simplerust_lexer::lex;
 use simplerust_parser::parse;
 use simplerust_reverse::{
-    convert_rust_to_simplerust, migrate_directory, review_git_diff, review_rust_diff,
-    MigrationReport,
+    convert_rust_to_simplerust, migrate_directory, review_git_diff, review_git_diff_markdown,
+    review_git_diff_sarif, review_rust_diff, MigrationReport,
 };
 
 use crate::lsp::{json_escape, JsonParser};
@@ -1504,6 +1504,22 @@ pub fn review_files(first: &Path, second: Option<&Path>) -> Result<String, Strin
 /// Renders a Git commit or diff range inside `repo_dir` as readable SimpleRust.
 pub fn review_git(repo_dir: &Path, rev_range: Option<&str>) -> Result<String, String> {
     review_git_diff(repo_dir, rev_range)
+}
+
+/// Renders a Git commit or diff range inside `repo_dir` in `diff`, `markdown`, or `sarif` format.
+pub fn review_git_with_format(
+    repo_dir: &Path,
+    rev_range: Option<&str>,
+    format: &str,
+) -> Result<String, String> {
+    match format {
+        "diff" => review_git_diff(repo_dir, rev_range),
+        "markdown" => review_git_diff_markdown(repo_dir, rev_range),
+        "sarif" => review_git_diff_sarif(repo_dir, rev_range),
+        other => Err(format!(
+            "unsupported review format '{other}' (expected 'diff', 'markdown', or 'sarif')"
+        )),
+    }
 }
 
 /// Symbolizes Rust panic/backtrace/diagnostic lines back to `.sr` locations using a JSON sourcemap.

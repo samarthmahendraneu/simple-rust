@@ -5,8 +5,8 @@ use std::process::Command;
 use simplerust_cli::lsp::{handle_lsp_io, read_lsp_frame, write_lsp_frame};
 use simplerust_cli::{
     benchmark_pair, build_cargo_project, convert_file, eject_project, format_file, new_project,
-    review_files, review_git, roundtrip_check_file, symbolize_text, transpile_file_with_sourcemap,
-    TempDir, TempFile,
+    review_files, review_git, review_git_with_format, roundtrip_check_file, symbolize_text,
+    transpile_file_with_sourcemap, TempDir, TempFile,
 };
 use simplerust_format::format_source;
 
@@ -385,7 +385,7 @@ fn editor_bundles_and_grammars_are_valid_and_synced() {
     ))
     .expect("jetbrains Comments.tmPreferences");
 
-    assert!(vscode_pkg.contains("\"version\": \"0.4.0\""));
+    assert!(vscode_pkg.contains("\"version\": \"0.5.0\""));
     for tm in [&vscode_tm, &jb_tm] {
         assert!(tm.contains("\"scopeName\": \"source.simplerust\""));
         assert!(tm.contains("variable.language.self.simplerust"));
@@ -683,4 +683,116 @@ fn review_git_renders_commit_diff_in_simplerust() {
     assert!(rendered.contains("public function score(x: borrow Int32) -> Int32:"));
     assert!(rendered.contains("-    return *x + 1"));
     assert!(rendered.contains("+    return *x + 42"));
+
+    let md =
+        review_git_with_format(&repo, Some("HEAD~1..HEAD"), "markdown").expect("review_git md");
+    assert!(md.contains("## SimpleRust PR Review"));
+    assert!(md.contains("`handler.rs` → `handler.sr`"));
+    assert!(md.contains("```diff"));
+
+    let sarif =
+        review_git_with_format(&repo, Some("HEAD~1..HEAD"), "sarif").expect("review_git sarif");
+    assert!(sarif.contains("\"version\":\"2.1.0\""));
+    assert!(sarif.contains("\"ruleId\":\"SR-REVIEW-001\""));
+    assert!(sarif.contains("\"uri\":\"handler.rs\""));
+}
+
+#[test]
+fn proc_macro_workspace_derive_attr_and_bang_work_offline() {
+    let work = TempDir::new("proc_macro_ws").expect("temp dir");
+    let ws = work.path.join("pm_ws");
+    let pm_src = ws.join("sr_macros/src");
+    let app_src = ws.join("sr_app/src");
+    std::fs::create_dir_all(&pm_src).expect("pm src");
+    std::fs::create_dir_all(&app_src).expect("app src");
+
+    std::fs::write(
+        ws.join("simplerust.toml"),
+        "[workspace]\nresolver = \"2\"\nmembers = [\"sr_macros\", \"sr_app\"]\n",
+    )
+    .expect("ws manifest");
+    std::fs::write(
+        ws.join("sr_macros/Cargo.toml"),
+        "[package]\nname = \"sr_macros\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\nproc-macro = true\n",
+    )
+    .expect("pm Cargo.toml");
+    std::fs::write(
+        pm_src.join("lib.rs"),
+        "\
+extern crate proc_macro;
+use proc_macro::TokenStream;
+
+#[proc_macro_derive(HelloMacro)]
+pub fn derive_hello(input: TokenStream) -> TokenStream {
+    let text = input.to_string();
+    let name = text
+        .split_whitespace()
+        .skip_while(|t| *t != \"struct\")
+        .nth(1)
+        .expect(\"struct name\")
+        .trim_end_matches('{');
+    format!(\"impl {name} {{ pub fn hello_macro() -> &'static str {{ \\\"hello_pm\\\" }} }}\")
+        .parse()
+        .unwrap()
+}
+
+#[proc_macro_attribute]
+pub fn tag_fn(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    item
+}
+
+#[proc_macro]
+pub fn make_const(_input: TokenStream) -> TokenStream {
+    \"99\".parse().unwrap()
+}
+",
+    )
+    .expect("pm lib.rs");
+
+    std::fs::write(
+        ws.join("sr_app/simplerust.toml"),
+        "[package]\nname = \"sr_app\"\nversion = \"0.5.0\"\nedition = \"2021\"\n\n[dependencies]\nsr_macros = { path = \"../sr_macros\" }\n",
+    )
+    .expect("app manifest");
+    std::fs::write(
+        app_src.join("main.sr"),
+        "\
+import sr_macros: HelloMacro, make_const, tag_fn
+
+@derive(HelloMacro)
+struct Service:
+    id: Int32
+
+@tag_fn
+function compute() -> Int32:
+    return make_const!(seed) + 1
+
+public function main():
+    let s = Service { id: 7 }
+    print(\"{} {} {}\", s.id, Service.hello_macro(), compute())
+",
+    )
+    .expect("app main.sr");
+
+    let bin = build_cargo_project(&ws, false).expect("proc-macro workspace build");
+    let out = Command::new(&bin).output().expect("run proc-macro bin");
+    assert!(
+        out.status.success(),
+        "proc-macro bin failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "7 hello_pm 100\n");
+
+    let ejected = work.path.join("ejected_pm");
+    eject_project(&ws, &ejected, false).expect("eject proc-macro ws");
+    let check_out = Command::new("cargo")
+        .args(["check", "--offline", "--workspace", "--manifest-path"])
+        .arg(ejected.join("Cargo.toml"))
+        .output()
+        .expect("cargo check ejected proc-macro ws");
+    assert!(
+        check_out.status.success(),
+        "ejected proc-macro check failed:\n{}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
 }

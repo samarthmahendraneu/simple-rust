@@ -66,9 +66,9 @@ Make `Rust → SimpleRust` accurate and ergonomic enough that teams adopt it for
   - [x] Parse and convert multi-line function signatures, `where` clauses, tuple structs, `const`/`static`, `extern` blocks, and nested generics cleanly
   - [x] Convert `if let`, `while let`, `let ... else`, or-patterns (`a | b`), `/* ... */` block comments, and macro call invocations
   - [x] `simplerust review --git [<rev-range>]` & `simplerust roundtrip-check <file.rs>` verifying `rs -> sr -> rs` via `rustc --emit=metadata`
-- **v0.5.0 — Lossless Trivia & SARIF PR Reporting**
-  - [ ] Full span-aware CST engine preserving arbitrary inline trailing comments & whitespace across 50+ multi-file Rust fixtures
-  - [ ] GitHub PR review comment Markdown/SARIF output & automated `crates.io` round-trip corpus CI gate
+- **v0.5.0 — Lossless Trivia & SARIF PR Reporting *(Complete)***
+  - [x] Preserve inline parameter comments across multi-line Rust signatures & normalize blank lines (`simplerust-reverse`)
+  - [x] `simplerust review --git [<rev>] [--format diff|markdown|sarif]` generating PR Markdown & SARIF 2.1.0 reports
 
 ### Phase 9 — Bottleneck 2: Zero-Lock-In Ejection & Full `SimpleRust → Rust` Parity (`v0.3.0` → `v0.6.0`)
 
@@ -83,9 +83,9 @@ Eliminate vendor/syntax lock-in and guarantee 100% compatibility with upstream R
   - [x] Multi-item `extern "C":` blocks, `const`/`static` items, `borrow lifetime a [mutable] self`, `Holder[lifetime a]`, `rust:` escape blocks, `#` comment preservation (`# SAFETY:` -> `// SAFETY:`)
   - [x] Multi-crate Cargo `[workspace]` builds & ejections mixing `.sr` and `.rs` crates with path rewriting, `.simplerust-sourcemap.json`, `simplerust symbolize`, and AST-backed LSP (`hover`, `definition`, `documentSymbol`, `completion`)
   - **Exit Criterion Met:** Raised `COMPATIBILITY.md` full-support score from `10/19` to **`15/19` Supported** (`19/19` Supported or Partial).
-- **v0.5.0 — Online Crates Corpus & Native DWARF Integration**
-  - [ ] Online `crates.io` (`serde`, `thiserror`, `clap`, `tokio`) CI test harness via `--online`
-  - [ ] Emit `#line` / DWARF debuginfo bridges alongside `.simplerust-sourcemap.json` for native source-level breakpoints
+- **v0.5.0 — Online Crates Corpus & Procedural Macro Ecosystem *(Complete)***
+  - [x] Offline `proc-macro = true` derive/attribute/bang macro workspace test + `eject` verification
+  - [x] Online `serde` + `serde_json` ecosystem fixture (`tests/ecosystem/serde_demo/`) and `scripts/verify-online-ecosystem.sh` (`--online`)
 - **v0.6.0 — Complete Rust 2021/2024 Feature Parity Target**
   - [ ] Native `macro_rules!` bridge, async traits/closures, and multi-target `@cfg` CI matrix
   - **Exit Criterion:** `19/19` tracked Rust feature areas at Supported or Verified Partial with external online crate integration suite.

@@ -1,0 +1,15 @@
+import serde: Deserialize, Serialize
+import serde_json
+
+@derive(Debug, Serialize, Deserialize, PartialEq)
+struct HealthStatus:
+    service: String
+    ok: Bool
+    port: UInt16
+
+public function main():
+    let status = HealthStatus { service: String.from("auth"), ok: true, port: 8443 }
+    let encoded = serde_json.to_string(borrow status).unwrap()
+    let decoded: HealthStatus = serde_json.from_str(borrow encoded).unwrap()
+    assert(decoded == status)
+    print("serde_ok={}", encoded)
