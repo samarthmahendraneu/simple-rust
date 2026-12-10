@@ -535,6 +535,14 @@ impl Generator {
             self.pop_generics();
             return;
         }
+        if st.fields.is_empty() {
+            self.push_line(
+                &format!("{vis}struct {}{gen}{where_str};", st.name),
+                st.span,
+            );
+            self.pop_generics();
+            return;
+        }
         self.push_line(
             &format!("{vis}struct {}{gen}{where_str} {{", st.name),
             st.span,

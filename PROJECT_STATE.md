@@ -1,6 +1,6 @@
 # SimpleRust Project State
 
-**Last Updated:** 2026-12-09 (Run 010 — `v0.8.0` SourceMap v2 & Source-Mapped Debugging)  
+**Last Updated:** 2026-12-09 (Run 011 — `v0.9.0` Scale Verification: 10k Fuzzing, 25-Corpus 100% Parity & Security Audit)  
 **Toolchain:** `rustc 1.91.1 (ed61e7d7e 2025-11-07)`, `cargo 1.91.1`, `rustfmt 1.8.0-stable`, `clippy 0.1.91`
 
 ## Current Milestone

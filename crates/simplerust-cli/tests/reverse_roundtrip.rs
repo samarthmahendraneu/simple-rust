@@ -82,3 +82,22 @@ fn migrate_directory_converts_fixtures() {
     assert!(dst_dir.path.join("basic.sr").exists());
     assert!(dst_dir.path.join("structs.sr").exists());
 }
+
+#[test]
+fn corpus_roundtrip_achieves_100_percent_behavioral_parity() {
+    let corpus_dir = workspace_root().join("tests/corpus");
+    let mut rs_files: Vec<PathBuf> = fs::read_dir(&corpus_dir)
+        .expect("read tests/corpus")
+        .filter_map(|e| e.ok().map(|entry| entry.path()))
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("rs"))
+        .collect();
+    rs_files.sort();
+    assert!(
+        rs_files.len() >= 25,
+        "expected at least 25 corpus programs, found {}",
+        rs_files.len()
+    );
+    for rs_path in &rs_files {
+        verify_roundtrip(rs_path);
+    }
+}

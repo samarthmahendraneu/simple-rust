@@ -216,6 +216,28 @@ pub fn convert_rust_to_simplerust(rust_src: &str) -> Result<String, String> {
                 out.push(format!("{}{vname}:{comment_suffix}", "    ".repeat(indent)));
                 continue;
             }
+            if let (Some(open), Some(close)) = (var_line.find('{'), var_line.rfind('}')) {
+                if close > open {
+                    let vname = var_line[..open].trim();
+                    let body = var_line[open + 1..close].trim();
+                    out.push(format!("{}{vname}:{comment_suffix}", "    ".repeat(indent)));
+                    for f in split_top_level_commas(body) {
+                        let ft = f.trim();
+                        if ft.is_empty() {
+                            continue;
+                        }
+                        if let Some((fn_name, fn_ty)) = split_top_level_colon(ft) {
+                            let clean_name = strip_visibility_prefix(fn_name.trim());
+                            out.push(format!(
+                                "{}{clean_name}: {}",
+                                "    ".repeat(indent + 1),
+                                convert_type_expr(fn_ty.trim())
+                            ));
+                        }
+                    }
+                    continue;
+                }
+            }
             if let (Some(open), Some(close)) = (var_line.find('('), var_line.rfind(')')) {
                 if close > open {
                     let vname = var_line[..open].trim();
@@ -242,7 +264,15 @@ pub fn convert_rust_to_simplerust(rust_src: &str) -> Result<String, String> {
         // Inside match block
         if current_block == BlockKind::Match {
             if let Some((pat_raw, rhs_raw)) = split_top_level_fat_arrow(code_trimmed) {
-                let pat = convert_pattern_tokens(pat_raw.trim());
+                let pat = if let Some((p_only, guard)) = pat_raw.trim().split_once(" if ") {
+                    format!(
+                        "{} if {}",
+                        convert_pattern_tokens(p_only.trim()),
+                        convert_expr_tokens(guard.trim())
+                    )
+                } else {
+                    convert_pattern_tokens(pat_raw.trim())
+                };
                 let rhs = rhs_raw.trim();
                 if rhs == "{" {
                     push_checked_block(&mut stack, BlockKind::Normal)?;
@@ -440,6 +470,9 @@ fn convert_statement_or_header(line: &str, opens_block: bool) -> Result<String, 
             }
         }
         let converted = convert_header_with_where(line);
+        if !opens_block {
+            return Ok(format!("{converted}:\n    pass"));
+        }
         return Ok(format!("{converted}:"));
     }
     if line.starts_with("public enum ") || line.starts_with("enum ") {
@@ -1304,11 +1337,22 @@ fn is_unary_prefix_position(out: &str) -> bool {
             return true;
         }
     }
-    trimmed.ends_with("return")
-        || trimmed.ends_with("=>")
-        || trimmed.ends_with(" and")
-        || trimmed.ends_with(" or")
-        || trimmed.ends_with(" not")
+    trimmed.ends_with("=>")
+        || ends_with_kw(trimmed, "move")
+        || ends_with_kw(trimmed, "return")
+        || ends_with_kw(trimmed, "and")
+        || ends_with_kw(trimmed, "or")
+        || ends_with_kw(trimmed, "not")
+}
+
+fn ends_with_kw(s: &str, kw: &str) -> bool {
+    s.strip_suffix(kw).is_some_and(|before| {
+        before.is_empty()
+            || !before
+                .chars()
+                .next_back()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    })
 }
 
 fn push_spaced_keyword(out: &mut String, kw: &str, after: Option<&str>) {
@@ -1506,13 +1550,21 @@ fn split_top_level_sep(s: &str, sep: u8) -> Vec<&str> {
 }
 
 fn split_top_level_single<'a>(s: &'a str, pat: &[u8]) -> Option<(&'a str, &'a str)> {
+    split_top_level_single_opts(s, pat, true)
+}
+
+fn split_top_level_single_opts<'a>(
+    s: &'a str,
+    pat: &[u8],
+    track_angles: bool,
+) -> Option<(&'a str, &'a str)> {
     let bytes = s.as_bytes();
     let mut i = 0usize;
+    let mut in_str = false;
     let mut p = 0usize;
     let mut b = 0usize;
     let mut a = 0usize;
     let mut c = 0usize;
-    let mut in_str = false;
     while i < bytes.len() {
         if in_str {
             if bytes[i] == b'\\' && i + 1 < bytes.len() {
@@ -1539,7 +1591,7 @@ fn split_top_level_single<'a>(s: &'a str, pat: &[u8]) -> Option<(&'a str, &'a st
             }
             _ => {}
         }
-        if p == 0 && b == 0 && a == 0 && c == 0 && bytes[i..].starts_with(pat) {
+        if p == 0 && b == 0 && (!track_angles || a == 0) && c == 0 && bytes[i..].starts_with(pat) {
             if pat == b"="
                 && (bytes.get(i + 1) == Some(&b'=')
                     || bytes.get(i + 1) == Some(&b'>')
@@ -1567,8 +1619,8 @@ fn split_top_level_single<'a>(s: &'a str, pat: &[u8]) -> Option<(&'a str, &'a st
             b')' => p = p.saturating_sub(1),
             b'[' => b += 1,
             b']' => b = b.saturating_sub(1),
-            b'<' => a += 1,
-            b'>' => a = a.saturating_sub(1),
+            b'<' if track_angles => a += 1,
+            b'>' if track_angles => a = a.saturating_sub(1),
             b'{' => c += 1,
             b'}' => c = c.saturating_sub(1),
             _ => {}
@@ -1583,15 +1635,15 @@ fn split_top_level_colon(s: &str) -> Option<(&str, &str)> {
 }
 
 fn split_top_level_eq(s: &str) -> Option<(&str, &str)> {
-    split_top_level_single(s, b"=")
+    split_top_level_single_opts(s, b"=", false)
 }
 
 fn split_top_level_fat_arrow(s: &str) -> Option<(&str, &str)> {
-    split_top_level_single(s, b"=>")
+    split_top_level_single_opts(s, b"=>", false)
 }
 
 fn split_top_level_semicolon(s: &str) -> Option<(&str, &str)> {
-    split_top_level_single(s, b";")
+    split_top_level_single_opts(s, b";", false)
 }
 
 fn split_inline_brace_block(s: &str) -> Option<(&str, &str)> {

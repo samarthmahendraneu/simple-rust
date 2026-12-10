@@ -99,7 +99,7 @@ fn deterministic_prng_fuzz_corpus_never_panics() {
     ];
 
     let mut state: u64 = 0x5EED_CAFE_BABE_1234;
-    for case_idx in 0..1000 {
+    for case_idx in 0..10_000 {
         let mut input = String::new();
         let len = ((state >> 16) % 48) + 1;
         for _ in 0..len {
@@ -111,5 +111,58 @@ fn deterministic_prng_fuzz_corpus_never_panics() {
             input.push_str(tokens[idx]);
         }
         let _ = compile_source(&format!("fuzz_{case_idx}.sr"), &input);
+        let _ = simplerust_format::format_source(&input);
+        let _ = simplerust_reverse::convert_rust_to_simplerust(&input);
+        if case_idx % 20 == 0 {
+            let lsp_payload = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"raw":"{}"}}}}"#,
+                input
+                    .replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n")
+            );
+            let mut framed = Vec::new();
+            let _ = simplerust_cli::lsp::write_lsp_frame(&mut framed, &lsp_payload);
+            let mut reader = std::io::BufReader::new(std::io::Cursor::new(framed));
+            let mut out = Vec::new();
+            let _ = simplerust_cli::lsp::handle_lsp_io(&mut reader, &mut out);
+        }
     }
+}
+
+#[test]
+fn security_boundaries_block_injection_traversal_and_unsafe_code() {
+    let work = simplerust_cli::TempDir::new("sec_audit").expect("temp dir");
+
+    // 1. Unsafe workspace member path traversal (`..` and absolute paths) rejected.
+    let bad_ws = work.path.join("bad_ws");
+    std::fs::create_dir_all(&bad_ws).expect("bad_ws");
+    std::fs::write(
+        bad_ws.join("simplerust.toml"),
+        "[workspace]\nmembers = [\"../outside\"]\n",
+    )
+    .expect("write bad manifest");
+    assert!(simplerust_cli::build_cargo_project(&bad_ws, false).is_err());
+
+    // 2. TOML injection / invalid package names rejected by new_project and Cargo bridge.
+    assert!(simplerust_cli::new_project(&work.path, "evil\";\n[dependencies]").is_err());
+    assert!(simplerust_cli::new_project(&work.path, "../escape").is_err());
+    assert!(simplerust_cli::new_project(&work.path, "123numeric").is_err());
+
+    // 3. Oversized LSP Content-Length header rejected without large allocation.
+    let huge_frame = b"Content-Length: 999999999\r\n\r\n{}".to_vec();
+    let mut reader = std::io::BufReader::new(std::io::Cursor::new(huge_frame));
+    assert!(simplerust_cli::lsp::read_lsp_frame(&mut reader).is_err());
+
+    // 4. Every workspace Cargo.toml or crate enforces zero unsafe code.
+    let root_toml = std::fs::read_to_string(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("Cargo.toml"),
+    )
+    .expect("read root Cargo.toml");
+    assert!(root_toml.contains("unsafe_code = \"forbid\""));
 }

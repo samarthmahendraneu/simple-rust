@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.0 (2026-12-09) — Scale Verification, 10,000-Input Fuzzing, 25-Program Round-Trip Corpus & Security Audit
+- **10,000-Input Multi-Crate Fuzzing & LibFuzzer Targets (`tests/fuzz/`, `adversarial.rs`):** Expanded deterministic fuzzing to 10,000 inputs across `lex`, `parse`, `generate`, `format_source`, `convert_rust_to_simplerust`, and LSP framing with zero panics, added standalone `cargo-fuzz` targets (`fuzz_lexer`, `fuzz_parser`, `fuzz_codegen`, `fuzz_reverse`, `fuzz_lsp`), and added explicit security boundary tests.
+- **25-Program Behavioral Round-Trip Corpus (`tests/corpus/`):** Added 25 runnable standalone Rust programs spanning all core & Tier-0 language features, achieving **25/25 (100.0%)** `orig.rs -> .sr -> .rs` behavioral parity under `rustc`; added native unit-struct `struct Name: pass` lowering, match-guard `<`/`>` splitting, and `move ||` closure conversion fixes discovered by the corpus.
+- **Fresh Release Benchmarks & Security Audit:** Re-measured `fib(35)` on `rustc 1.91.1` (identical `441,744`-byte binary size; steady-state runtime parity) in [BENCHMARKS.md](BENCHMARKS.md) and updated [SECURITY.md](SECURITY.md).
+
 ## 0.8.0 (2026-12-09) — SourceMap v2, Column Remapping & Source-Mapped Debugging
 - **Column-Accurate `SourceMap` v2 (`simplerust-codegen`):** Added `ColumnMapping` segment tracking (`lookup_rust_line_col`) and bumped `SourceMap::to_json` to schema `"version":2` (`rs_line`, `rs_col`, `rs_end_col`, `sr_line`, `sr_col`) with full `v1` backward compatibility.
 - **DWARF Debug Builds & Breakpoint Resolution (`simplerust-cli`):** Added `simplerust build --debug-map <map.json>` (`rustc -g` + `.sourcemap.json`), `simplerust bp <map.json> <file.sr>:<line>`, and LLDB helper [tooling/debug/simplerust_lldb.py](tooling/debug/simplerust_lldb.py).

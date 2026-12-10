@@ -943,6 +943,10 @@ impl<'a> Parser<'a> {
             if self.eat(&TokenKind::Dedent) || self.is_eof() {
                 break;
             }
+            if self.eat(&TokenKind::Pass) {
+                self.expect_newline_or_eof();
+                continue;
+            }
             let f_start = self.peek().span;
             let f_pub = self.eat(&TokenKind::Public);
             if let Some((f_name, _)) = self.expect_ident("expected struct field name") {

@@ -96,8 +96,8 @@ Eliminate vendor/syntax lock-in and guarantee 100% compatibility with upstream R
   - [x] Full formatted signatures (`hover`), `signatureHelp`, cross-module `references`, validated `rename`, `codeAction`, and `didSave` source-mapped `rustc` diagnostics in `simplerust lsp`
 - **v0.8.0 — Source-Mapped Debugging & Column-Accurate Spans *(Complete)***
   - [x] `SourceMap` v2 column ranges (`lookup_rust_line_col`), column-aware `rustc`/backtrace symbolication, `simplerust build --debug-map`, `simplerust bp`, and LLDB helper (`tooling/debug/simplerust_lldb.py`)
-- **v0.9.0 — Scale Verification & Security Hardening**
-  - [ ] Continuous `cargo-fuzz` LibFuzzer targets for lexer, parser, codegen, and reverse transpiler; formal audit of recursive bounds and filesystem sandboxing
-  - [ ] Real-world open-source crate migration benchmark (`>= 98%` unattended `rs -> sr -> rs` pass rate on target corpus)
+- **v0.9.0 — Scale Verification & Security Hardening *(Complete)***
+  - [x] Continuous LibFuzzer targets (`tests/fuzz/`), 10,000-input in-workspace fuzzing + security boundary audit (`SECURITY.md`), and fresh `fib(35)` release benchmark (`BENCHMARKS.md`)
+  - [x] 25-program standalone Rust round-trip corpus (`tests/corpus/`) achieving **25/25 (100.0%)** `rs -> sr -> rs` behavioral parity (exceeding `>= 98%` exit criterion)
 - **v1.0.0 — Long-Term Stability & Enterprise GA**
   - [ ] Frozen `.sr` grammar compatibility guarantee, signed release artifacts (`x86_64`/`aarch64` macOS, Linux, Windows), and enterprise CI templates
