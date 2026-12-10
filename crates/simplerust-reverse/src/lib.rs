@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 const MAX_BLOCK_DEPTH: usize = 128;
 
@@ -114,10 +115,11 @@ enum BlockKind {
 
 /// Converts a supported subset of Rust source code into SimpleRust.
 pub fn convert_rust_to_simplerust(rust_src: &str) -> Result<String, String> {
+    let preprocessed = preprocess_rust_source(rust_src);
     let mut out = Vec::new();
     let mut stack: Vec<BlockKind> = Vec::new();
 
-    for raw_line in rust_src.lines() {
+    for raw_line in preprocessed.lines() {
         let trimmed = raw_line.trim();
         let indent = stack.len();
 
@@ -306,6 +308,18 @@ pub fn convert_rust_to_simplerust(rust_src: &str) -> Result<String, String> {
             line = line.trim_end().to_string();
         }
 
+        if let Some(after_else) = line.strip_suffix(" else") {
+            if after_else.trim_start().starts_with("let ") && opens_block {
+                let converted_let = convert_statement_or_header(after_else.trim(), false)?;
+                out.push(format!(
+                    "{}{converted_let} else:{comment_suffix}",
+                    "    ".repeat(indent)
+                ));
+                push_checked_block(&mut stack, BlockKind::Normal)?;
+                continue;
+            }
+        }
+
         let converted = convert_statement_or_header(&line, opens_block)?;
         out.push(format!(
             "{}{converted}{comment_suffix}",
@@ -405,25 +419,73 @@ fn convert_statement_or_header(line: &str, opens_block: bool) -> Result<String, 
     }
 
     if line.starts_with("public struct ") || line.starts_with("struct ") {
-        let converted = convert_generic_header(line);
+        if !opens_block {
+            if let (Some(open), Some(close)) = (line.find('('), line.rfind(')')) {
+                if close > open {
+                    let head = convert_generic_header(line[..open].trim());
+                    let inner_types: Vec<String> = split_top_level_commas(&line[open + 1..close])
+                        .into_iter()
+                        .map(|f| {
+                            let ft = f.trim();
+                            if let Some(rest) = ft.strip_prefix("pub ") {
+                                format!("public {}", convert_type_expr(rest.trim()))
+                            } else {
+                                convert_type_expr(ft)
+                            }
+                        })
+                        .collect();
+                    let tail = convert_where_tail(line[close + 1..].trim());
+                    return Ok(format!("{head}({}){tail}", inner_types.join(", ")));
+                }
+            }
+        }
+        let converted = convert_header_with_where(line);
         return Ok(format!("{converted}:"));
     }
     if line.starts_with("public enum ") || line.starts_with("enum ") {
-        let converted = convert_generic_header(line);
+        let converted = convert_header_with_where(line);
         return Ok(format!("{converted}:"));
     }
     if line.starts_with("public trait ") || line.starts_with("trait ") {
-        let converted = convert_generic_header(line);
+        let converted = convert_header_with_where(line);
         return Ok(format!("{converted}:"));
     }
     if line.starts_with("impl ") || line.starts_with("impl<") {
         let rest = line.replacen("impl", "implement", 1);
-        let converted = convert_type_angles_outside_fn(&rest);
+        let converted = convert_impl_header_with_where(&rest);
         return Ok(format!("{converted}:"));
     }
 
     if is_fn_header(line) {
         return Ok(convert_fn_header(line, opens_block));
+    }
+
+    if line.starts_with("extern ") && opens_block {
+        let rest = line.strip_prefix("extern ").unwrap_or("C").trim();
+        let abi = if rest.is_empty() { "\"C\"" } else { rest };
+        return Ok(format!("extern {abi}:"));
+    }
+
+    if let Some(rest) = line.strip_prefix("public const ") {
+        return Ok(format!("public const {}", convert_const_or_static(rest)));
+    }
+    if let Some(rest) = line.strip_prefix("const ") {
+        return Ok(format!("const {}", convert_const_or_static(rest)));
+    }
+    if let Some(rest) = line.strip_prefix("public static mut ") {
+        return Ok(format!(
+            "public static mutable {}",
+            convert_const_or_static(rest)
+        ));
+    }
+    if let Some(rest) = line.strip_prefix("public static ") {
+        return Ok(format!("public static {}", convert_const_or_static(rest)));
+    }
+    if let Some(rest) = line.strip_prefix("static mut ") {
+        return Ok(format!("static mutable {}", convert_const_or_static(rest)));
+    }
+    if let Some(rest) = line.strip_prefix("static ") {
+        return Ok(format!("static {}", convert_const_or_static(rest)));
     }
 
     if let Some(rest) = line.strip_prefix("type ") {
@@ -452,6 +514,13 @@ fn convert_statement_or_header(line: &str, opens_block: bool) -> Result<String, 
         return Ok("unsafe:".to_string());
     }
 
+    if let Some(rest) = line.strip_prefix("if let ") {
+        if let Some((pat, expr)) = split_top_level_eq(rest) {
+            let pat_c = convert_pattern_tokens(pat.trim());
+            let expr_c = convert_expr_tokens(expr.trim());
+            return Ok(format!("if let {pat_c} = {expr_c}:"));
+        }
+    }
     if let Some(rest) = line.strip_prefix("if ") {
         let cond = convert_expr_tokens(rest);
         return Ok(if opens_block {
@@ -461,6 +530,13 @@ fn convert_statement_or_header(line: &str, opens_block: bool) -> Result<String, 
         });
     }
 
+    if let Some(rest) = line.strip_prefix("while let ") {
+        if let Some((pat, expr)) = split_top_level_eq(rest) {
+            let pat_c = convert_pattern_tokens(pat.trim());
+            let expr_c = convert_expr_tokens(expr.trim());
+            return Ok(format!("while let {pat_c} = {expr_c}:"));
+        }
+    }
     if let Some(rest) = line.strip_prefix("while ") {
         let cond = convert_expr_tokens(rest);
         return Ok(format!("while {cond}:"));
@@ -594,15 +670,20 @@ fn convert_fn_header(line: &str, opens_block: bool) -> String {
         let after_name = &rest[paren_start + 1..];
         if let Some(paren_end) = find_matching_paren(after_name) {
             let params_raw = &after_name[..paren_end];
-            let ret_raw = after_name[paren_end + 1..].trim();
-
             let params = convert_params(params_raw);
-            let ret = if let Some(r) = ret_raw.strip_prefix("->") {
+            let after_paren = after_name[paren_end + 1..].trim();
+            let (ret_part, where_tail) = if let Some(idx) = after_paren.find("where ") {
+                (&after_paren[..idx], after_paren[idx..].trim())
+            } else {
+                (after_paren, "")
+            };
+            let ret = if let Some(r) = ret_part.trim().strip_prefix("->") {
                 format!(" -> {}", convert_type_expr(r.trim()))
             } else {
                 String::new()
             };
-            return format!("{prefix}{name_and_gen}({params}){ret}{suffix}");
+            let where_conv = convert_where_tail(where_tail);
+            return format!("{prefix}{name_and_gen}({params}){ret}{where_conv}{suffix}");
         }
     }
     format!("{prefix}{rest}{suffix}")
@@ -1805,6 +1886,296 @@ pub fn review_rust_diff(old_path: &Path, new_path: &Path) -> Result<String, Stri
     let old_label = format!("a/{old_stem}.sr");
     let new_label = format!("b/{new_stem}.sr");
     Ok(unified_diff(&old_label, &new_label, &old_sr, &new_sr, 3))
+}
+
+fn preprocess_rust_source(rust_src: &str) -> String {
+    let without_block_comments = convert_block_comments_to_line_comments(rust_src);
+    let mut joined = Vec::new();
+    let mut pending = String::new();
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+
+    for raw in without_block_comments.lines() {
+        let trimmed = raw.trim();
+        if pending.is_empty() {
+            if trimmed.starts_with("//") || trimmed.is_empty() {
+                joined.push(raw.to_string());
+                continue;
+            }
+            update_delims(trimmed, &mut paren_depth, &mut bracket_depth);
+            let needs_where_cont = (trimmed.starts_with("fn ")
+                || trimmed.starts_with("pub fn ")
+                || trimmed.starts_with("async fn ")
+                || trimmed.starts_with("pub async fn ")
+                || trimmed.starts_with("struct ")
+                || trimmed.starts_with("pub struct ")
+                || trimmed.starts_with("enum ")
+                || trimmed.starts_with("pub enum ")
+                || trimmed.starts_with("trait ")
+                || trimmed.starts_with("pub trait ")
+                || trimmed.starts_with("impl ")
+                || trimmed.starts_with("impl<"))
+                && !trimmed.ends_with('{')
+                && !trimmed.ends_with(';');
+            if paren_depth > 0 || bracket_depth > 0 || needs_where_cont {
+                pending = raw.trim_end().to_string();
+            } else {
+                joined.push(raw.to_string());
+            }
+        } else if trimmed == "}" {
+            joined.push(std::mem::take(&mut pending));
+            paren_depth = 0;
+            bracket_depth = 0;
+            joined.push(raw.to_string());
+        } else {
+            update_delims(trimmed, &mut paren_depth, &mut bracket_depth);
+            if !trimmed.is_empty() {
+                pending.push(' ');
+                pending.push_str(trimmed);
+            }
+            if paren_depth == 0
+                && bracket_depth == 0
+                && (trimmed.ends_with('{') || trimmed.ends_with(';'))
+            {
+                joined.push(std::mem::take(&mut pending));
+            }
+        }
+    }
+    if !pending.is_empty() {
+        joined.push(pending);
+    }
+    joined.join("\n")
+}
+
+fn convert_block_comments_to_line_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0usize;
+    let mut in_str = false;
+    while i < bytes.len() {
+        if in_str {
+            if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                let ch = src[i + 1..].chars().next().unwrap_or('\0');
+                out.push('\\');
+                out.push(ch);
+                i += 1 + ch.len_utf8();
+                continue;
+            }
+            if bytes[i] == b'"' {
+                in_str = false;
+            }
+            let ch = src[i..].chars().next().unwrap_or('\0');
+            out.push(ch);
+            i += ch.len_utf8();
+            continue;
+        }
+        if bytes[i] == b'"' {
+            in_str = true;
+            out.push('"');
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            let start = i + 2;
+            let mut end = start;
+            while end + 1 < bytes.len() && !(bytes[end] == b'*' && bytes[end + 1] == b'/') {
+                end += 1;
+            }
+            let inner = &src[start..end];
+            for line in inner.lines() {
+                let cleaned = line.trim().trim_start_matches('*').trim();
+                if !cleaned.is_empty() {
+                    out.push_str("// ");
+                    out.push_str(cleaned);
+                    out.push('\n');
+                }
+            }
+            i = (end + 2).min(bytes.len());
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap_or('\0');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn update_delims(s: &str, paren: &mut usize, bracket: &mut usize) {
+    let mut in_str = false;
+    let mut chars = s.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_str {
+            if ch == '\\' {
+                chars.next();
+            } else if ch == '"' {
+                in_str = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_str = true,
+            '/' if chars.peek() == Some(&'/') => break,
+            '(' => *paren += 1,
+            ')' => *paren = paren.saturating_sub(1),
+            '[' => *bracket += 1,
+            ']' => *bracket = bracket.saturating_sub(1),
+            _ => {}
+        }
+    }
+}
+
+fn convert_where_tail(tail: &str) -> String {
+    let t = tail.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let Some(rest) = t.strip_prefix("where ") else {
+        return String::new();
+    };
+    let preds: Vec<String> = split_top_level_commas(rest)
+        .into_iter()
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| {
+            if let Some((lhs, rhs)) = split_top_level_colon(p.trim()) {
+                let bounds: Vec<String> = rhs
+                    .split('+')
+                    .map(|b| convert_type_expr(b.trim()))
+                    .collect();
+                format!("{}: {}", convert_type_expr(lhs.trim()), bounds.join(" + "))
+            } else {
+                convert_type_expr(p.trim())
+            }
+        })
+        .collect();
+    format!(" where {}", preds.join(", "))
+}
+
+fn convert_header_with_where(line: &str) -> String {
+    if let Some(idx) = line.find(" where ") {
+        let head = convert_generic_header(line[..idx].trim());
+        let tail = convert_where_tail(line[idx..].trim());
+        format!("{head}{tail}")
+    } else {
+        convert_generic_header(line)
+    }
+}
+
+fn convert_impl_header_with_where(line: &str) -> String {
+    if let Some(idx) = line.find(" where ") {
+        let head = convert_type_angles_outside_fn(line[..idx].trim());
+        let tail = convert_where_tail(line[idx..].trim());
+        format!("{head}{tail}")
+    } else {
+        convert_type_angles_outside_fn(line)
+    }
+}
+
+fn convert_const_or_static(rest: &str) -> String {
+    if let Some((lhs, rhs)) = split_top_level_eq(rest) {
+        let rhs_conv = convert_expr_tokens(rhs.trim());
+        if let Some((name, ty)) = split_top_level_colon(lhs.trim()) {
+            format!(
+                "{}: {} = {rhs_conv}",
+                name.trim(),
+                convert_type_expr(ty.trim())
+            )
+        } else {
+            format!("{} = {rhs_conv}", lhs.trim())
+        }
+    } else {
+        rest.trim().to_string()
+    }
+}
+
+/// Renders a git diff (`git diff --name-status`) of changed `.rs` files into readable SimpleRust unified hunks.
+pub fn review_git_diff(repo_dir: &Path, rev_range: Option<&str>) -> Result<String, String> {
+    if let Some(rev) = rev_range {
+        if rev.starts_with('-') || rev.contains('\0') {
+            return Err("invalid git revision range".to_string());
+        }
+    }
+    let mut cmd = Command::new("git");
+    cmd.arg("-C").arg(repo_dir).arg("diff").arg("--name-status");
+    if let Some(rev) = rev_range {
+        cmd.arg(rev);
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| format!("failed to invoke git diff: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).into_owned());
+    }
+
+    let mut sections = Vec::new();
+    let status_text = String::from_utf8_lossy(&out.stdout);
+    let (old_rev, new_rev_opt) = match rev_range {
+        Some(rev) => {
+            if let Some((a, b)) = rev.split_once("...") {
+                (a.to_string(), Some(b.to_string()))
+            } else if let Some((a, b)) = rev.split_once("..") {
+                (a.to_string(), Some(b.to_string()))
+            } else {
+                (rev.to_string(), None)
+            }
+        }
+        None => ("HEAD".to_string(), None),
+    };
+
+    for line in status_text.lines() {
+        let mut parts = line.split('\t');
+        let Some(code) = parts.next() else {
+            continue;
+        };
+        let path_str = if code.starts_with('R') {
+            parts.next();
+            parts.next()
+        } else {
+            parts.next()
+        };
+        let Some(rel) = path_str else {
+            continue;
+        };
+        if !rel.ends_with(".rs") {
+            continue;
+        }
+        let old_rs = git_show_blob(repo_dir, &old_rev, rel).unwrap_or_default();
+        let new_rs = match &new_rev_opt {
+            Some(nr) => git_show_blob(repo_dir, nr, rel).unwrap_or_default(),
+            None => fs::read_to_string(repo_dir.join(rel)).unwrap_or_default(),
+        };
+        let old_sr = convert_rust_to_simplerust(&old_rs)
+            .unwrap_or_else(|_| format!("# [simplerust-reverse fallback]\n{old_rs}"));
+        let new_sr = convert_rust_to_simplerust(&new_rs)
+            .unwrap_or_else(|_| format!("# [simplerust-reverse fallback]\n{new_rs}"));
+        let sr_rel = rel.strip_suffix(".rs").unwrap_or(rel);
+        let diff = unified_diff(
+            &format!("a/{sr_rel}.sr"),
+            &format!("b/{sr_rel}.sr"),
+            &old_sr,
+            &new_sr,
+            3,
+        );
+        if !diff.is_empty() {
+            sections.push(diff);
+        }
+    }
+    Ok(sections.join("\n"))
+}
+
+fn git_show_blob(repo_dir: &Path, rev: &str, rel_path: &str) -> Option<String> {
+    let spec = format!("{rev}:{rel_path}");
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(repo_dir)
+        .arg("show")
+        .arg(&spec)
+        .output()
+        .ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
