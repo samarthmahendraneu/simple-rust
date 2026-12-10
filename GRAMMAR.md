@@ -1,6 +1,6 @@
-# SimpleRust Grammar (EBNF, v0.4.0)
+# SimpleRust Grammar (EBNF, v0.6.0)
 
-This document defines the exact grammar accepted by `simplerust-parser` in v0.4.0.
+This document defines the exact grammar accepted by `simplerust-parser` in v0.6.0.
 
 ```ebnf
 Program         ::= ((DocComment | Comment | Attribute)* Item | NEWLINE)* EOF ;
@@ -11,6 +11,8 @@ Item            ::= ImportStmt
                   | ConstDecl
                   | StaticDecl
                   | ExternBlockDecl
+                  | MacroDefDecl
+                  | ItemMacroCall
                   | RawRustBlock
                   | FunctionDecl
                   | StructDecl
@@ -26,6 +28,8 @@ ConstDecl       ::= "public"? "const" IDENT ":" Type "=" Expr NEWLINE ;
 StaticDecl      ::= "public"? "static" "mutable"? IDENT ":" Type "=" Expr NEWLINE ;
 ExternBlockDecl ::= "extern" STRING? ":" NEWLINE INDENT (DocComment | Comment | ExternFnSig | NEWLINE)+ DEDENT ;
 ExternFnSig     ::= "public"? "function" IDENT GenericParams? "(" ParamList? ")" ("->" Type)? NEWLINE ;
+MacroDefDecl    ::= "macro" IDENT ":" NEWLINE INDENT <verbatim macro_rules! arms> DEDENT ;
+ItemMacroCall   ::= Path MacroArgs NEWLINE ;
 RawRustBlock    ::= "rust" ":" NEWLINE INDENT <verbatim Rust lines> DEDENT ;
 WhereClause     ::= "where" WherePredicate ("," WherePredicate)* ","? ;
 WherePredicate  ::= Lifetime ("+" Lifetime)* | Type ":" Type ("+" Type)* ;

@@ -1,0 +1,32 @@
+import std.future: Future
+import std.sync: Arc
+import std.task: Context, Poll, Wake, Waker
+
+struct NoopWake(Int32)
+
+implement Wake for NoopWake:
+    function wake(self: Arc[Self]):
+        pass
+
+function block_on[F](fut: F) -> F.Output where F: Future:
+    let mutable pinned = Box.pin(fut)
+    let waker = Waker.from(Arc.new(NoopWake(0)))
+    let mutable cx = Context.from_waker(borrow waker)
+    loop:
+        match pinned.as_mut().poll(borrow mutable cx):
+            case Poll.Ready(val):
+                return val
+            case Poll.Pending:
+                pass
+
+async function step(n: Int32) -> Int32:
+    return n * 3
+
+async function pipeline(seed: Int32) -> Int32:
+    let a = await step(seed)
+    let b = await step(a + 1)
+    return a + b
+
+public function main():
+    let out = block_on(pipeline(4))
+    print("async_out={}", out)

@@ -147,16 +147,13 @@ Because SimpleRust avoids sigil-heavy `!` macro syntax for standard printing:
 - `let pat = expr else:` lowers to `let pat = expr else { ... };`.
 - Or-patterns `p1 | p2` and struct destructuring `Point { x, y: b, .. }` lower 1:1 to Rust pattern syntax.
 
-### 3.9 Balanced Macro Calls, `rust:` Escape Blocks, and Comment Preservation
+### 3.9 Balanced Macro Calls, `macro` Definitions, `rust:` Escape Blocks, and Comment Preservation
 
-- Postfix balanced macro calls `path!(...)`, `path![...]`, and `path!{...}` lower 1:1 (`vec![1, 2]`, `format!("{}", x)`), keeping token payloads intact without synthetic transformation.
+- Contextual `macro <name>:` blocks define declarative Rust macros (`macro_rules! <name> { ... }`) cleanly at top level while keeping `macro` usable as a regular identifier in expressions.
+- Balanced macro calls `path!(...)`, `path![...]`, and `path!{...}` lower 1:1 in both item position (`scale_by!(quad, 4)`) and expression position (`vec![1, 2]`, `format!("{}", x)`), preserving token payloads without synthetic transformation.
 - Explicit indented `rust:` blocks (both top-level and statement-level) emit verbatim Rust source lines directly to the output `.rs` file without ever implicitly inserting `unsafe`.
 - Standalone `# ...` comment lines preserve through lexer/parser into emitted `// ...` comments (`## ...` remains `/// ...` doc comments).
 
-## 4. Remaining Boundaries & Unsupported Capabilities
+## 4. Compatibility Scope & CI Boundaries
 
-The following capabilities remain out of scope for `v0.4.0` and are tracked in [BACKLOG.md](BACKLOG.md), [COMPATIBILITY.md](COMPATIBILITY.md), [ROADMAP.md](ROADMAP.md), and [ADR-008](docs/decisions/ADR-008-tier0-syntax-macros-and-escape-blocks.md):
-- User-defined declarative macros (`macro_rules!`) natively in `.sr` syntax (work via `rust:` escape blocks)
-- Online crates.io resolution verification in CI (offline workspaces and mixed `.sr`+`.rs` Cargo workspaces are verified locally; `--online` flag skips `--offline` for network-enabled CI/environments)
-- Native in-binary DWARF `.sr` debuginfo mapping (currently bridged by `.simplerust-sourcemap.json` + `simplerust symbolize`)
-- Async executor runtime crates in offline tests (`async`/`await` syntax and `rustc --emit=metadata` are verified)
+All **19/19** tracked Rust language areas have verified conformance, differential, or workspace coverage (see [COMPATIBILITY.md](COMPATIBILITY.md) and [ADR-009](docs/decisions/ADR-009-declarative-macros-async-and-cfg-parity.md)). Remaining CI/tooling boundaries (network-gated `crates.io` tests via `--online` and richer LSP/DWARF integration) are tracked in [ROADMAP.md](ROADMAP.md).

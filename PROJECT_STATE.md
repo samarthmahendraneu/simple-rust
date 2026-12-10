@@ -1,6 +1,6 @@
 # SimpleRust Project State
 
-**Last Updated:** 2026-12-09 (Run 007 — `v0.5.0` Reverse Trivia, SARIF/Markdown PR Review & Proc-Macro Ecosystem)  
+**Last Updated:** 2026-12-09 (Run 008 — `v0.6.0` 19/19 Rust Compatibility Parity)  
 **Toolchain:** `rustc 1.91.1 (ed61e7d7e 2025-11-07)`, `cargo 1.91.1`, `rustfmt 1.8.0-stable`, `clippy 0.1.91`
 
 ## Current Milestone

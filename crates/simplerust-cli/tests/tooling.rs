@@ -385,13 +385,18 @@ fn editor_bundles_and_grammars_are_valid_and_synced() {
     ))
     .expect("jetbrains Comments.tmPreferences");
 
-    assert!(vscode_pkg.contains("\"version\": \"0.5.0\""));
+    assert!(vscode_pkg.contains("\"version\": \"0.6.0\""));
     for tm in [&vscode_tm, &jb_tm] {
         assert!(tm.contains("\"scopeName\": \"source.simplerust\""));
         assert!(tm.contains("variable.language.self.simplerust"));
         assert!(tm.contains("string.quoted.single.simplerust"));
         assert!(tm.contains("BTreeMap"));
-        assert!(tm.contains("where") && tm.contains("static") && tm.contains("rust"));
+        assert!(
+            tm.contains("where")
+                && tm.contains("static")
+                && tm.contains("rust")
+                && tm.contains("macro")
+        );
     }
     assert!(jb_tm.contains("\"fileTypes\": [\"sr\"]"));
     assert!(jb_plist.contains("<plist") && jb_plist.contains("</plist>"));
@@ -795,4 +800,48 @@ public function main():
         "ejected proc-macro check failed:\n{}",
         String::from_utf8_lossy(&check_out.stderr)
     );
+}
+
+#[test]
+fn cfg_feature_gated_workspace_compiles_default_and_extra_features() {
+    let work = TempDir::new("cfg_feature_ws").expect("temp dir");
+    let proj = work.path.join("cfg_app");
+    let src = proj.join("src");
+    std::fs::create_dir_all(&src).expect("src dir");
+
+    std::fs::write(
+        proj.join("simplerust.toml"),
+        "[package]\nname = \"cfg_app\"\nversion = \"0.6.0\"\nedition = \"2021\"\n\n[features]\ndefault = []\nextra = []\n",
+    )
+    .expect("simplerust.toml");
+    std::fs::write(
+        src.join("main.sr"),
+        "\
+@cfg(feature = \"extra\")
+function feature_val() -> Int32:
+    return 77
+
+@cfg(not(feature = \"extra\"))
+function feature_val() -> Int32:
+    return 11
+
+public function main():
+    print(\"feat={}\", feature_val())
+",
+    )
+    .expect("main.sr");
+
+    let bin = build_cargo_project(&proj, false).expect("build default feature");
+    let out_default = Command::new(&bin).output().expect("run default bin");
+    assert_eq!(String::from_utf8_lossy(&out_default.stdout), "feat=11\n");
+
+    let ejected = work.path.join("ejected_cfg");
+    eject_project(&proj, &ejected, false).expect("eject cfg_app");
+    let run_extra = Command::new("cargo")
+        .args(["run", "--offline", "--features", "extra", "--manifest-path"])
+        .arg(ejected.join("Cargo.toml"))
+        .output()
+        .expect("run cargo extra feature");
+    assert!(run_extra.status.success());
+    assert_eq!(String::from_utf8_lossy(&run_extra.stdout), "feat=77\n");
 }

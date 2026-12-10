@@ -15,6 +15,7 @@ pub enum TokenKind {
     Comment(String),
     Attribute(String),
     MacroArgs { delim: char, body: String },
+    MacroDef { name: String, body: String },
     RawRust(String),
 
     // Identifiers & literals
@@ -256,6 +257,7 @@ impl<'a> Lexer<'a> {
                     | TokenKind::DocComment(_)
                     | TokenKind::Comment(_)
                     | TokenKind::Attribute(_)
+                    | TokenKind::MacroDef { .. }
                     | TokenKind::RawRust(_)
             ) {
                 self.tokens.push(Token::new(
@@ -873,6 +875,7 @@ impl<'a> Lexer<'a> {
                     | TokenKind::DocComment(_)
                     | TokenKind::Comment(_)
                     | TokenKind::Attribute(_)
+                    | TokenKind::MacroDef { .. }
                     | TokenKind::RawRust(_)
             )
         });
@@ -889,6 +892,13 @@ impl<'a> Lexer<'a> {
             && self.bracket_depth == 0
             && is_stmt_start
             && self.try_lex_raw_rust(start)
+        {
+            return;
+        }
+        if word == "macro"
+            && self.bracket_depth == 0
+            && is_stmt_start
+            && self.try_lex_macro_def(start)
         {
             return;
         }
@@ -948,6 +958,58 @@ impl<'a> Lexer<'a> {
             return false;
         }
         cursor += 1;
+        let Some(body) = self.scan_indented_raw_block(start, cursor, "rust:") else {
+            return false;
+        };
+        if let Some(body) = body {
+            self.tokens.push(Token::new(
+                TokenKind::RawRust(body),
+                Span::new(start, self.pos),
+            ));
+        }
+        true
+    }
+
+    fn try_lex_macro_def(&mut self, start: usize) -> bool {
+        let mut cursor = self.pos;
+        while matches!(self.bytes.get(cursor), Some(b' ')) {
+            cursor += 1;
+        }
+        if cursor == self.pos {
+            return false;
+        }
+        let name_start = cursor;
+        while let Some(&b) = self.bytes.get(cursor) {
+            if b.is_ascii_alphanumeric() || b == b'_' {
+                cursor += 1;
+            } else {
+                break;
+            }
+        }
+        if cursor == name_start || self.bytes.get(cursor) != Some(&b':') {
+            return false;
+        }
+        let name = self.src[name_start..cursor].to_string();
+        cursor += 1;
+        let Some(body) = self.scan_indented_raw_block(start, cursor, &format!("macro {name}:"))
+        else {
+            return false;
+        };
+        if let Some(body) = body {
+            self.tokens.push(Token::new(
+                TokenKind::MacroDef { name, body },
+                Span::new(start, self.pos),
+            ));
+        }
+        true
+    }
+
+    fn scan_indented_raw_block(
+        &mut self,
+        start: usize,
+        mut cursor: usize,
+        header_label: &str,
+    ) -> Option<Option<String>> {
         while matches!(self.bytes.get(cursor), Some(b' ')) {
             cursor += 1;
         }
@@ -959,7 +1021,7 @@ impl<'a> Lexer<'a> {
                 }
             }
             Some(b'\n') => cursor += 1,
-            _ => return false,
+            _ => return None,
         }
 
         let base_indent = *self.indent_stack.last().unwrap_or(&0);
@@ -1005,16 +1067,12 @@ impl<'a> Lexer<'a> {
         if body_indent.is_none() {
             self.diagnostics.push(Diagnostic::error(
                 "E0101",
-                "expected indented Rust block after 'rust:'",
+                format!("expected indented block after '{header_label}'"),
                 Span::new(start, self.pos),
             ));
-            return true;
+            return Some(None);
         }
-        self.tokens.push(Token::new(
-            TokenKind::RawRust(lines.join("\n")),
-            Span::new(start, self.pos),
-        ));
-        true
+        Some(Some(lines.join("\n")))
     }
 
     fn lex_punctuation(&mut self) {

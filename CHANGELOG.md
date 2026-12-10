@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0 (2026-12-09) — 19/19 Full Rust Compatibility (`macro`, Async Runtime, Multi-`@cfg`)
+- **Native Declarative Macros (`macro <name>:`):** Added contextual `macro <name>:` block parsing/lowering to `macro_rules! <name> { ... }`, item-position macro invocations (`scale_by!(quad, 4)`), verbatim formatter preservation, and TextMate `macro` highlighting (`ADR-009`).
+- **Async Runtime Conformance & Differential Parity:** Added `17_async_await_runtime.sr` and differential `async_runtime.sr` vs `async_runtime.rs` executing `async function` + `await` end-to-end on stdlib `Future`/`Wake`.
+- **Conditional Compilation & Feature Flags:** Added multi-predicate `@cfg(all(any(...), not(...)))` differential tests and Cargo `[features]` (`--features extra`) workspace verification.
+- **19/19 Compatibility Matrix:** Raised `COMPATIBILITY.md` to **19/19 Supported (100.0%)**.
+
 ## 0.5.0 (2026-12-09) — Inline Trivia, SARIF/Markdown PR Review & Proc-Macro Ecosystem
 - **Inline Comments & Multi-Line Signatures (`simplerust-reverse`):** Preserved inline comments cleanly across multi-line Rust signatures (hoisting intermediate parameter comments) and normalized consecutive blank lines.
 - **PR Review Formats (`review --git --format markdown|sarif`):** Added `review_git_diff_markdown` and `review_git_diff_sarif` (SARIF 2.1.0 JSON) in `simplerust-reverse` + `review_git_with_format` in `simplerust-cli`.

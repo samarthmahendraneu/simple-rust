@@ -27,12 +27,25 @@ pub enum ItemKind {
     Const(ConstDecl),
     Static(StaticDecl),
     ExternBlock(ExternBlockDecl),
+    MacroDef(MacroDefDecl),
+    MacroCall {
+        path: Vec<String>,
+        delim: char,
+        body: String,
+    },
     RawRust(String),
     Function(FunctionDecl),
     Struct(StructDecl),
     Enum(EnumDecl),
     Trait(TraitDecl),
     Impl(ImplDecl),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MacroDefDecl {
+    pub name: String,
+    pub body: String,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

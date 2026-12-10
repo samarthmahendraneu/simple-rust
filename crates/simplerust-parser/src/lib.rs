@@ -236,6 +236,20 @@ impl<'a> Parser<'a> {
                     span: start,
                 })
             }
+            TokenKind::MacroDef { name, body } => {
+                let end = self.advance().span;
+                Some(Item {
+                    doc_comments,
+                    comments,
+                    attributes,
+                    kind: ItemKind::MacroDef(MacroDefDecl {
+                        name,
+                        body,
+                        span: start.merge(end),
+                    }),
+                    span: start.merge(end),
+                })
+            }
             TokenKind::Import => {
                 let decl = self.parse_import()?;
                 let span = start.merge(decl.span);
@@ -437,10 +451,37 @@ impl<'a> Parser<'a> {
                     span,
                 })
             }
+            TokenKind::Ident(first) => {
+                let mut path = vec![first];
+                self.advance();
+                while matches!(self.peek_kind(), TokenKind::Dot | TokenKind::DoubleColon) {
+                    self.advance();
+                    let (seg, _) = self.expect_ident("expected macro path segment")?;
+                    path.push(seg);
+                }
+                if let TokenKind::MacroArgs { delim, body } = self.peek_kind().clone() {
+                    let m_span = self.advance().span;
+                    self.expect_newline_or_eof();
+                    Some(Item {
+                        doc_comments,
+                        comments,
+                        attributes,
+                        kind: ItemKind::MacroCall { path, delim, body },
+                        span: start.merge(m_span),
+                    })
+                } else {
+                    self.diagnostics.push(Diagnostic::error(
+                        "E0103",
+                        "expected top-level item ('import', 'module', 'function', 'struct', 'enum', 'trait', 'implement', 'const', 'static', 'macro', or 'extern')",
+                        start,
+                    ));
+                    None
+                }
+            }
             _ => {
                 self.diagnostics.push(Diagnostic::error(
                     "E0103",
-                    "expected top-level item ('import', 'module', 'function', 'struct', 'enum', 'trait', 'implement', 'const', 'static', or 'extern')",
+                    "expected top-level item ('import', 'module', 'function', 'struct', 'enum', 'trait', 'implement', 'const', 'static', 'macro', or 'extern')",
                     start,
                 ));
                 None

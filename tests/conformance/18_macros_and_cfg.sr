@@ -1,0 +1,28 @@
+macro define_multiplier:
+    ($fn_name:ident, $mul:expr) => {
+        fn $fn_name(x: i32) -> i32 {
+            x * $mul
+        }
+    };
+
+macro sum3:
+    ($a:expr, $b:expr, $c:expr) => {
+        ($a + $b + $c)
+    };
+
+define_multiplier!(double_it, 2)
+define_multiplier!(triple_it, 3)
+
+@cfg(all(any(unix, windows), not(target_os = "none")))
+function platform_flag() -> Int32:
+    return 1
+
+@cfg(target_os = "none")
+function platform_flag() -> Int32:
+    return 0
+
+public function main():
+    let d = double_it(7)
+    let t = triple_it(5)
+    let s = sum3!(d, t, platform_flag())
+    print("macros_cfg={} {} {}", d, t, s)

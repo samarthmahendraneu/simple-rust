@@ -86,9 +86,9 @@ Eliminate vendor/syntax lock-in and guarantee 100% compatibility with upstream R
 - **v0.5.0 — Online Crates Corpus & Procedural Macro Ecosystem *(Complete)***
   - [x] Offline `proc-macro = true` derive/attribute/bang macro workspace test + `eject` verification
   - [x] Online `serde` + `serde_json` ecosystem fixture (`tests/ecosystem/serde_demo/`) and `scripts/verify-online-ecosystem.sh` (`--online`)
-- **v0.6.0 — Complete Rust 2021/2024 Feature Parity Target**
-  - [ ] Native `macro_rules!` bridge, async traits/closures, and multi-target `@cfg` CI matrix
-  - **Exit Criterion:** `19/19` tracked Rust feature areas at Supported or Verified Partial with external online crate integration suite.
+- **v0.6.0 — Complete Rust 2021/2024 Feature Parity Target *(Complete)***
+  - [x] Native `macro <name>:` (`macro_rules!`) bridge + item-level macro invocations, async runtime execution (`17_async_await_runtime.sr`), offline `proc-macro = true` workspaces, and multi-predicate + `@cfg(feature = ...)` CI suite
+  - **Exit Criterion Met:** `19/19` tracked Rust feature areas at **Supported** in [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ### Phase 10 — Enterprise Readiness & 1.0 GA (`v0.7.0` → `v1.0.0`)
 

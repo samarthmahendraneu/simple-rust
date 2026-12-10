@@ -113,6 +113,8 @@ impl Generator {
                 ItemKind::Const(_)
                 | ItemKind::Static(_)
                 | ItemKind::ExternBlock(_)
+                | ItemKind::MacroDef(_)
+                | ItemKind::MacroCall { .. }
                 | ItemKind::RawRust(_)
                 | ItemKind::Function(_)
                 | ItemKind::Impl(_) => {}
@@ -361,6 +363,23 @@ impl Generator {
                 }
                 self.indent -= 1;
                 self.push_line("}", eb.span);
+            }
+            ItemKind::MacroDef(md) => {
+                self.push_line(&format!("macro_rules! {} {{", md.name), md.span);
+                self.indent += 1;
+                self.emit_raw_rust(&md.body, md.span);
+                self.indent -= 1;
+                self.push_line("}", md.span);
+            }
+            ItemKind::MacroCall { path, delim, body } => {
+                let p = path.join("::");
+                let (open, close) = match delim {
+                    '[' => ('[', ']'),
+                    '{' => ('{', '}'),
+                    _ => ('(', ')'),
+                };
+                let suffix = if *delim == '{' { "" } else { ";" };
+                self.push_line(&format!("{p}!{open}{body}{close}{suffix}"), item.span);
             }
             ItemKind::RawRust(raw) => self.emit_raw_rust(raw, item.span),
             ItemKind::Function(func) => self.emit_function(func),

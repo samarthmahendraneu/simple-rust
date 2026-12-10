@@ -89,7 +89,7 @@ pub fn format_source(source: &str) -> Result<String, String> {
                 indent_stack.len().saturating_sub(1)
             };
             out_lines.push(format!("{}{body}", "    ".repeat(level)));
-            if body == "rust:" {
+            if body == "rust:" || (body.starts_with("macro ") && body.ends_with(':')) {
                 raw_rust_base = Some((leading_spaces, level, None));
             }
         } else {

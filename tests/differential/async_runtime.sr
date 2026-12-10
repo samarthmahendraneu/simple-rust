@@ -1,0 +1,32 @@
+import std.future: Future
+import std.sync: Arc
+import std.task: Context, Poll, Wake, Waker
+
+struct SimpleWake(Int32)
+
+implement Wake for SimpleWake:
+    function wake(self: Arc[Self]):
+        pass
+
+function block_on[F](fut: F) -> F.Output where F: Future:
+    let mutable pinned = Box.pin(fut)
+    let waker = Waker.from(Arc.new(SimpleWake(0)))
+    let mutable cx = Context.from_waker(borrow waker)
+    loop:
+        match pinned.as_mut().poll(borrow mutable cx):
+            case Poll.Ready(val):
+                return val
+            case Poll.Pending:
+                pass
+
+async function add_offset(v: Int32) -> Int32:
+    return v + 10
+
+async function compute_chain(x: Int32) -> Int32:
+    let first = await add_offset(x)
+    let second = await add_offset(first * 2)
+    return second
+
+public function main():
+    let res = block_on(compute_chain(5))
+    print("chain={}", res)

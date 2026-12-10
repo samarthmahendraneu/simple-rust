@@ -1,0 +1,21 @@
+macro scale_by:
+    ($name:ident, $k:expr) => {
+        fn $name(v: i32) -> i32 {
+            v * $k
+        }
+    };
+
+macro pair_sum:
+    ($a:expr, $b:expr) => {
+        ($a + $b)
+    };
+
+scale_by!(quad, 4)
+
+@cfg(any(target_pointer_width = "64", target_pointer_width = "32"))
+function arch_ok() -> Int32:
+    return 100
+
+public function main():
+    let total = pair_sum!(quad(6), arch_ok())
+    print("total={}", total)

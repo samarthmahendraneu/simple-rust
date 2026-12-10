@@ -719,7 +719,22 @@ fn collect_program_symbols(src: &str, program: &Program) -> Vec<SymbolEntry> {
                     end_col: ec,
                 });
             }
-            ItemKind::Import(_) | ItemKind::ExternBlock(_) | ItemKind::RawRust(_) => {}
+            ItemKind::MacroDef(md) => {
+                syms.push(SymbolEntry {
+                    name: md.name.clone(),
+                    kind: 12,
+                    detail: format!("macro {}", md.name),
+                    docs,
+                    line: sl,
+                    col: sc,
+                    end_line: el,
+                    end_col: ec,
+                });
+            }
+            ItemKind::Import(_)
+            | ItemKind::ExternBlock(_)
+            | ItemKind::MacroCall { .. }
+            | ItemKind::RawRust(_) => {}
         }
     }
     syms

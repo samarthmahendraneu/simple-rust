@@ -2,7 +2,7 @@
   "name": "simplerust",
   "displayName": "SimpleRust",
   "description": "Syntax highlighting and language support for SimpleRust (.sr) — Rust's power, Python's readability.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "publisher": "simplerust",
   "engines": {
     "vscode": "^1.85.0"
